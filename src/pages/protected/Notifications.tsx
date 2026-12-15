@@ -1,4 +1,6 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useNotifications } from '../../hooks/useNotifications';
 import api from '../../lib/api';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
@@ -8,13 +10,7 @@ import { Bell, Check, CheckCheck, Trash2, Clock } from 'lucide-react';
 export default function Notifications() {
     const queryClient = useQueryClient();
 
-    const { data, isLoading } = useQuery({
-        queryKey: ['notifications'],
-        queryFn: async () => {
-            const response = await api.get('/notifications');
-            return response.data;
-        },
-    });
+    const { data, isLoading } = useNotifications();
 
     // ✅ HANDLE BOTH RESPONSE FORMATS
     const notifications = Array.isArray(data)
@@ -50,7 +46,11 @@ export default function Notifications() {
             TASK_UPDATED: '✏️',
             COMMENT_ADDED: '💬',
             MENTION: '@',
+            REVIEW_REQUESTED: '👀',
+            CHANGES_REQUESTED: '💬',
             DUE_DATE_REMINDER: '⏰',
+            REVIEW_REMINDER: '👀',
+            TASK_AUTOMATION: '🔔',
             DEADLINE: '🚨', // ✅ ADD THIS
         };
         return icons[type] || '🔔';
@@ -134,12 +134,21 @@ export default function Notifications() {
                                                 {getTimeAgo(notification.createdAt)}
                                             </div>
                                             {notification.taskId && (
-                                                <a
-                                                    href={`/tasks/${notification.taskId._id || notification.taskId}`}
+                                                <Link
+                                                    to={{
+                                                        pathname: `/tasks/${notification.taskId._id || notification.taskId}`,
+                                                        search: notification.commentId
+                                                            ? new URLSearchParams({ comment: notification.commentId }).toString()
+                                                            : undefined,
+                                                    }}
+                                                    onClick={() => {
+                                                        if (!notification.isRead) markAsReadMutation.mutate(notification._id);
+                                                    }}
                                                     className="text-blue-600 hover:text-blue-700 font-medium"
                                                 >
-                                                    View Task
-                                                </a>
+                                                    {notification.type === 'CHANGES_REQUESTED' && notification.commentId
+                                                        ? 'View feedback' : notification.commentId ? 'View comment' : 'View task'}
+                                                </Link>
                                             )}
                                         </div>
                                     </div>

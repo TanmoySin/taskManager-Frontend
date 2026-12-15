@@ -21,7 +21,7 @@ const QuickTimerModal: FC<QuickTimerModalProps> = ({ isOpen, onClose }) => {
         queryKey: ['myActiveTasks'],
         queryFn: async () => {
             const response = await api.get('/tasks/my-tasks?status=TODO,IN_PROGRESS');
-            return response.data;
+            return response.data.tasks;
         },
         enabled: isOpen,
     });
@@ -29,7 +29,7 @@ const QuickTimerModal: FC<QuickTimerModalProps> = ({ isOpen, onClose }) => {
     const activeTasks = Array.isArray(myTasks) ? myTasks : [];
     const hasActiveTimer = activeTimer?.isRunning || false;
     const activeTaskTitle = activeTimer?.taskId?.title || 'Unknown Task';
-    const timerDuration = activeTimer?.duration || 0;
+    const timerDuration = activeTimer?.elapsedMinutes || 0;
 
     const startTimerMutation = useMutation({
         mutationFn: (taskId: string) => api.post(`/time-tracking/tasks/${taskId}/timer/start`),

@@ -1,3 +1,4 @@
+import { taskStatuses } from '../../../lib/taskViews';
 import { type FC } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Clock } from 'lucide-react';
@@ -5,6 +6,23 @@ import { activityApi } from '../../../lib/api';
 
 interface ActivityFeedWidgetProps {
     taskId: string;
+}
+
+function describeChange(metadata?: { field?: string; oldValue?: any; newValue?: any; oldLabel?: string; newLabel?: string }) {
+    if (!metadata) return null;
+    if (metadata.field === 'dueDate') {
+        const date = (value: string | null) => value
+            ? new Date(value).toLocaleDateString(undefined, { timeZone: 'UTC' }) : 'No due date';
+        return `Due date: ${date(metadata.oldValue)} → ${date(metadata.newValue)}`;
+    }
+    if (metadata.field === 'status' && metadata.oldValue && metadata.newValue) {
+        const label = (value: string) => taskStatuses.find(([status]) => value === status)?.[1] ?? value;
+        return `Status: ${label(metadata.oldValue)} → ${label(metadata.newValue)}`;
+    }
+    if ((metadata.field === 'assigneeId' || metadata.field === 'reviewerId') && metadata.oldLabel && metadata.newLabel) {
+        return `${metadata.field === 'assigneeId' ? 'Owner' : 'Reviewer'}: ${metadata.oldLabel} → ${metadata.newLabel}`;
+    }
+    return null;
 }
 
 const ActivityFeedWidget: FC<ActivityFeedWidgetProps> = ({ taskId }) => {
@@ -48,7 +66,9 @@ const ActivityFeedWidget: FC<ActivityFeedWidgetProps> = ({ taskId }) => {
                             </span>
                         </div>
                         <div className="flex-1">
-                            <p className="text-sm text-gray-900">{activity.message}</p>
+                            <p className="text-sm font-medium text-gray-900">{activity.userId?.name || 'Former user'}</p>
+                            <p className="text-sm text-gray-700">{activity.message}</p>
+                            {describeChange(activity.metadata) && <p className="text-sm text-gray-600">{describeChange(activity.metadata)}</p>}
                             <p className="text-xs text-gray-500 mt-1">
                                 {getTimeAgo(activity.createdAt)}
                             </p>

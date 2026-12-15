@@ -216,7 +216,7 @@ export const useActiveTimer = (enabled = true) => {
     queryKey: ["activeTimer"],
     queryFn: async () => {
       const response = await api.get("/time-tracking/timer/active");
-      return response.data;
+      return response.data.activeTimer;
     },
     enabled,
     refetchInterval: 30000, // Check every 30 seconds

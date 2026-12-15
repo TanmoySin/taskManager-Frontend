@@ -19,7 +19,7 @@ const MyTimeWidget: FC = () => {
         queryKey: ['myActiveTasks'],
         queryFn: async () => {
             const response = await api.get('/tasks/my-tasks?status=TODO,IN_PROGRESS');
-            return response.data;
+            return response.data.tasks;
         },
         staleTime: 30000,
     });
@@ -40,11 +40,7 @@ const MyTimeWidget: FC = () => {
         },
     });
 
-    const activeTasks = Array.isArray(myTasksResponse?.tasks)
-        ? myTasksResponse.tasks
-        : Array.isArray(myTasksResponse)
-            ? myTasksResponse
-            : [];
+    const activeTasks = myTasksResponse ?? [];
 
     const todayHours = timeData?.todayHours || 0;
     const weekHours = timeData?.weekHours || 0;
@@ -53,7 +49,7 @@ const MyTimeWidget: FC = () => {
 
     const hasActiveTimer = activeTimer?.isRunning || false;
     const activeTaskTitle = activeTimer?.taskId?.title || 'Unknown Task';
-    const timerDuration = activeTimer?.duration || 0;
+    const timerDuration = activeTimer?.elapsedMinutes || 0;
 
     const formatDuration = (minutes: number) => {
         const hours = Math.floor(minutes / 60);

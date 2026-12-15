@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import { CheckCircle2, XCircle, Loader2 } from 'lucide-react';
-import { useAppDispatch } from '../../../store/hooks';
-import { setSession } from '../../../store/authSlice';
 import api from '../../../lib/api';
 import Button from '../../../components/ui/Button';
 
@@ -10,8 +8,6 @@ export default function VerifyEmail() {
     const [searchParams] = useSearchParams();
     const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
     const [message, setMessage] = useState('');
-    const navigate = useNavigate();
-    const dispatch = useAppDispatch();
 
     useEffect(() => {
         const token = searchParams.get('token');
@@ -31,18 +27,6 @@ export default function VerifyEmail() {
             setStatus('success');
             setMessage(response.data.message);
 
-            // Auto-login after successful verification
-            if (response.data.token && response.data.user) {
-                dispatch(setSession({
-                    user: response.data.user,
-                    sessionId: response.data.sessionId || '',
-                }));
-
-                // Redirect to dashboard after 2 seconds
-                setTimeout(() => {
-                    navigate('/dashboard');
-                }, 2000);
-            }
         } catch (err: any) {
             setStatus('error');
             setMessage(err.response?.data?.error || 'Verification failed');

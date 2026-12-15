@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { Mail, AlertCircle } from 'lucide-react';
-import { useAppDispatch } from '../../../store/hooks';
 import api from '../../../lib/api';
-import { setSession } from '../../../store/authSlice';
 import Button from '../../../components/ui/Button';
 import Input from '../../../components/ui/Input';
 
@@ -15,7 +13,6 @@ export default function AcceptInvitation() {
     const [error, setError] = useState('');
     const [tokenValid, setTokenValid] = useState(true);
     const navigate = useNavigate();
-    const dispatch = useAppDispatch();
 
     useEffect(() => {
         const token = searchParams.get('token');
@@ -35,8 +32,8 @@ export default function AcceptInvitation() {
             return;
         }
 
-        if (password.length < 6) {
-            setError('Password must be at least 6 characters');
+        if (password.length < 12) {
+            setError('Password must be at least 12 characters');
             setIsLoading(false);
             return;
         }
@@ -49,18 +46,12 @@ export default function AcceptInvitation() {
         }
 
         try {
-            const response = await api.post('/auth/accept-invitation', {
+            await api.post('/auth/accept-invitation', {
                 token,
                 password,
             });
 
-            // Auto-login
-            dispatch(setSession({
-                user: response.data.user,
-                sessionId: response.data.sessionId || '',
-            }));
-
-            navigate('/dashboard');
+            navigate('/', { replace: true, state: { invitationAccepted: true } });
         } catch (err: any) {
             setError(err.response?.data?.error || 'Failed to accept invitation');
         } finally {
@@ -118,7 +109,7 @@ export default function AcceptInvitation() {
                         onChange={(e) => setPassword(e.target.value)}
                         required
                         autoComplete="new-password"
-                        helperText="Must be at least 6 characters"
+                        helperText="Must be at least 12 characters"
                     />
 
                     <Input

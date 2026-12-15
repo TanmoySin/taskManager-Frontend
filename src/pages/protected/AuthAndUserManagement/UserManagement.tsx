@@ -99,7 +99,7 @@ export default function UserManagement() {
 
     const canManageUser = (user: User) => {
         if (currentUser?.role === 'Administrator') return true;
-        if (currentUser?.role === 'Manager' && user.role !== 'Administrator') return true;
+        if (currentUser?.role === 'Manager' && ['Employee', 'Client'].includes(user.role)) return true;
         return false;
     };
 
@@ -280,10 +280,10 @@ export default function UserManagement() {
                                     className="w-full px-3 py-2.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                                 >
                                     <option value="Employee">Employee</option>
-                                    <option value="Manager">Manager</option>
-                                    {currentUser?.role === 'Administrator' && (
+                                    {currentUser?.role === 'Administrator' && <>
+                                        <option value="Manager">Manager</option>
                                         <option value="Administrator">Administrator</option>
-                                    )}
+                                    </>}
                                     <option value="Client">Client</option>
                                 </select>
                             </div>
@@ -355,10 +355,10 @@ export default function UserManagement() {
                                     disabled={currentUser?.role !== 'Administrator' && selectedUser.role === 'Administrator'}
                                 >
                                     <option value="Employee">Employee</option>
-                                    <option value="Manager">Manager</option>
-                                    {currentUser?.role === 'Administrator' && (
+                                    {currentUser?.role === 'Administrator' && <>
+                                        <option value="Manager">Manager</option>
                                         <option value="Administrator">Administrator</option>
-                                    )}
+                                    </>}
                                     <option value="Client">Client</option>
                                 </select>
                             </div>

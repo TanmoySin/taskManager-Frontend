@@ -5,6 +5,7 @@ import api from '../../lib/api';
 interface MentionInputProps {
     value: string;
     onChange: (value: string) => void;
+    onMention?: (id: string, name: string) => void;
     placeholder?: string;
     projectId?: string;
     disabled?: boolean;
@@ -14,6 +15,7 @@ interface MentionInputProps {
 const MentionInput: FC<MentionInputProps> = ({
     value,
     onChange,
+    onMention,
     placeholder = 'Type @ to mention someone...',
     projectId,
     disabled = false,
@@ -45,7 +47,7 @@ const MentionInput: FC<MentionInputProps> = ({
 
         // Check if user is typing @mention
         const textBeforeCursor = newValue.substring(0, cursorPos);
-        const mentionMatch = textBeforeCursor.match(/@(\w*)$/);
+        const mentionMatch = textBeforeCursor.match(/(?:^|\s)@([\p{L}\p{N}_ -]*)$/u);
 
         if (mentionMatch) {
             setMentionSearch(mentionMatch[1]);
@@ -57,19 +59,20 @@ const MentionInput: FC<MentionInputProps> = ({
 
     // Filter members based on search
     const filteredMembers = members?.filter((member: any) =>
-        member.name?.toLowerCase().includes(mentionSearch.toLowerCase())
+        member.isActive !== false && member.name?.toLowerCase().includes(mentionSearch.toLowerCase())
     ) || [];
 
     // Insert mention
-    const insertMention = (username: string) => {
+    const insertMention = (id: string, username: string) => {
         const textBeforeCursor = value.substring(0, cursorPosition);
         const textAfterCursor = value.substring(cursorPosition);
 
         // Replace partial mention with full username
-        const newTextBefore = textBeforeCursor.replace(/@\w*$/, `@${username} `);
+        const newTextBefore = textBeforeCursor.replace(/(^|\s)@[\p{L}\p{N}_ -]*$/u, (_, boundary: string) => `${boundary}@${username} `);
         const newValue = newTextBefore + textAfterCursor;
 
         onChange(newValue);
+        onMention?.(id, username);
         setShowSuggestions(false);
 
         // Focus back on textarea
@@ -90,9 +93,11 @@ const MentionInput: FC<MentionInputProps> = ({
     }, [showSuggestions]);
 
     return (
-        <div className="relative">
+        <div className="relative flex-1 min-w-0">
             <textarea
                 ref={textareaRef}
+                aria-label="Task comment"
+                maxLength={10000}
                 value={value}
                 onChange={handleChange}
                 placeholder={placeholder}
@@ -108,11 +113,12 @@ const MentionInput: FC<MentionInputProps> = ({
                 <div className="absolute z-10 mt-1 w-64 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto">
                     {filteredMembers.map((member: any) => (
                         <button
+                            type="button"
                             key={member._id || member.userId?._id}
                             onClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                insertMention(member.name || member.userId?.name);
+                                insertMention(member._id || member.userId?._id, member.name || member.userId?.name);
                             }}
                             className="w-full px-3 py-2 text-left hover:bg-blue-50 transition-colors flex items-center space-x-2"
                         >

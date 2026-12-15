@@ -429,9 +429,14 @@ export default function KanbanBoard() {
         },
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['kanbanBoard'] });
+            queryClient.invalidateQueries({ queryKey: ['projectTasks'] });
+            queryClient.invalidateQueries({ queryKey: ['myTasks'] });
+            queryClient.invalidateQueries({ queryKey: ['projectStats'] });
+            queryClient.invalidateQueries({ queryKey: ['task'] });
         },
         onError: (error: any) => {
-            showToast.error(error.response?.data?.error || 'Failed to update task');
+            queryClient.invalidateQueries({ queryKey: ['kanbanBoard'] });
+            showToast.error(error.response?.data?.message || error.response?.data?.error || 'Failed to update task');
         },
     });
 
@@ -504,6 +509,16 @@ export default function KanbanBoard() {
         if (!task) return;
 
         const oldStatus = task.status;
+        if (oldStatus === newStatus) return;
+        if ([oldStatus, newStatus].some((status) => status === 'REVIEW' || status === 'DONE')) {
+            setSelectedTaskId(taskId);
+            return;
+        }
+        if (newStatus === 'IN_PROGRESS' && !task.assigneeId) {
+            showToast.warning('Assign an owner before moving this task to In Progress');
+            setSelectedTaskId(taskId);
+            return;
+        }
         const columnTasks = getTasksByStatus(newStatus);
 
         // ✅ Check WIP limit before moving

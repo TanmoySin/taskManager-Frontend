@@ -1,3 +1,11 @@
+import { TaskFieldValues, useTaskFields, type FieldValues } from '../ui/TaskFields';
+import RecurrenceFields, { emptyRecurrence, frequencyLabels, isValidRecurrence, recurrenceDraft, recurrencePayload } from '../ui/RecurrenceFields';
+import TaskSubtasks from './TaskSubtasks';
+import SaveTaskTemplate from './SaveTaskTemplate';
+import TaskReviewPanel from './TaskReviewPanel';
+import TaskListSelect from '../ui/TaskListSelect';
+import { useTaskLists } from '../../hooks/useTaskLists';
+import { isReviewStatus, taskStatuses } from '../../lib/taskViews';
 import { type FC, useState, useRef, useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../../lib/api';
@@ -16,7 +24,6 @@ import {
     Plus,
     Send,
     Download,
-    UserPlus,
     Trash2,
     FileText,
     Clock,
@@ -32,27 +39,39 @@ import { useTaskTimeEntries, useActiveTimer } from '../../hooks/useAnalytics';
 import ActivityFeedWidget from '../../pages/protected/TaskManager/ActivityFeedWidget';
 import DeadlineBadge from '../../pages/protected/TaskManager/DeadlineBadge';
 import MentionInput from '../ui/MentionInput';
+import TaskOwnerSelect, { type TaskAssignmentPermissions } from '../ui/TaskOwnerSelect';
 
 interface TaskDetailModalProps {
     isOpen: boolean;
     onClose: () => void;
     taskId: string;
+    initialCommentId?: string;
 }
 
-const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) => {
+interface TaskDetailContentProps extends TaskDetailModalProps {
+    onOpenTask: (taskId: string) => void;
+    onBack?: () => void;
+}
+
+const TaskDetailContent: FC<TaskDetailContentProps> = ({ isOpen, onClose, taskId, onOpenTask, onBack, initialCommentId }) => {
     const queryClient = useQueryClient();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const user = useAppSelector((state) => state.auth.user);
     const userRole = user?.role || 'Employee';
     const currentUserId = user?.id;
 
-    const [activeTab, setActiveTab] = useState<'details' | 'comments' | 'activity' | 'time'>('details');
+    const [activeTab, setActiveTab] = useState<'details' | 'comments' | 'activity' | 'time'>(initialCommentId ? 'comments' : 'details');
     const [newComment, setNewComment] = useState('');
-    const [newSubtask, setNewSubtask] = useState('');
+    const [selectedMentions, setSelectedMentions] = useState<Record<string, string>>({});
+    const [replyTo, setReplyTo] = useState<{ id: string; author: string }>();
+    const [focusedComment, setFocusedComment] = useState(initialCommentId);
+    const focusedCommentRef = useRef<HTMLDivElement>(null);
+
     const [isEditing, setIsEditing] = useState(false);
     const [showDependencyModal, setShowDependencyModal] = useState(false);
     const [showWatcherModal, setShowWatcherModal] = useState(false);
     const [selectedDependency, setSelectedDependency] = useState('');
+    const [dependencySearch, setDependencySearch] = useState('');
     const [selectedWatcher, setSelectedWatcher] = useState('');
 
     // Confirm dialogs state
@@ -72,13 +91,18 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
 
     // ✅ Fetch task details
     const { data: task, isLoading } = useQuery({
-        queryKey: ['task', taskId],
+        queryKey: ['task', taskId, currentUserId],
         queryFn: async () => {
             const response = await api.get(`/tasks/${taskId}`);
             return response.data;
         },
-        enabled: !!taskId && isOpen,
+        enabled: !!taskId && isOpen && Boolean(currentUserId),
     });
+
+    const assignmentPermissions: TaskAssignmentPermissions | undefined = task?.assignmentPermissions;
+    const selfId = assignmentPermissions?.canAssignSelf ? currentUserId : undefined;
+    const canClaimTask = Boolean(selfId && task && !task.assigneeId);
+    const canChangeOwner = Boolean(assignmentPermissions?.canAssignOthers || canClaimTask);
 
     // ✅ Fetch project members
     const { data: projectMembers, isLoading: membersLoading } = useQuery({
@@ -88,12 +112,18 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
             const response = await api.get(`/projects/${task.projectId._id}/members`);
             return response.data;
         },
-        enabled: !!task?.projectId?._id && (isEditing || showWatcherModal),
+        enabled: !!task?.projectId?._id &&
+            ((isEditing && (assignmentPermissions?.canAssignOthers || task?.reviewPermissions?.canManage)) || showWatcherModal),
     });
+
+    const { data: taskLists } = useTaskLists(task?.projectId?._id, isEditing);
+    const { data: customFields = [] } = useTaskFields(task?.projectId?._id, currentUserId, isOpen);
+    const [fieldValues, setFieldValues] = useState<FieldValues>({});
+
 
     // ✅ Fetch comments
     const { data: comments, isLoading: commentsLoading } = useQuery({
-        queryKey: ['taskComments', taskId],
+        queryKey: ['taskComments', taskId, currentUserId],
         queryFn: async () => {
             const response = await api.get('/comments', { params: { taskId } });
             return response.data;
@@ -101,14 +131,18 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
         enabled: !!taskId && isOpen,
     });
 
+    useEffect(() => {
+        if (activeTab === 'comments' && focusedComment) focusedCommentRef.current?.scrollIntoView({ block: 'nearest' });
+    }, [activeTab, focusedComment, comments]);
+
     // ✅ Fetch available tasks for dependencies
     const { data: availableTasks, isLoading: availableTasksLoading } = useQuery({
-        queryKey: ['projectTasks', task?.projectId?._id, taskId],
+        queryKey: ['projectTasks', task?.projectId?._id, 'dependency-picker', taskId, dependencySearch],
         queryFn: async () => {
             if (!task?.projectId?._id) return [];
             try {
                 const projectId = typeof task.projectId === 'object' ? task.projectId._id : task.projectId;
-                const response = await api.get(`/tasks/project/${projectId}`);
+                const response = await api.get(`/tasks/project/${projectId}`, { params: { search: dependencySearch || undefined, limit: 50 } });
 
                 let allTasks: any[] = [];
                 if (Array.isArray(response.data)) {
@@ -139,6 +173,9 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
     const { data: activeTimer } = useActiveTimer();
     const hasActiveTimerForTask = activeTimer?.isRunning && activeTimer?.taskId?._id === taskId;
 
+    const initialRepeat = recurrenceDraft(task?.recurrence, task?.startDate || task?.createdAt);
+    const [repeat, setRepeat] = useState(emptyRecurrence);
+
     // Edit form state
     const [editData, setEditData] = useState({
         title: '',
@@ -148,6 +185,8 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
         dueDate: '',
         startDate: '',
         assigneeId: '',
+        reviewerId: '',
+        taskListId: '',
         estimatedHours: '',
         labels: '',
     });
@@ -162,6 +201,8 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                 dueDate: task.dueDate ? new Date(task.dueDate).toISOString().split('T')[0] : '',
                 startDate: task.startDate ? new Date(task.startDate).toISOString().split('T')[0] : '',
                 assigneeId: task.assigneeId?._id || '',
+                reviewerId: task.reviewerId?._id || '',
+                taskListId: task.taskListId?._id || '',
                 estimatedHours: task.estimatedHours?.toString() || '',
                 labels: task.labels?.join(', ') || '',
             });
@@ -171,8 +212,10 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
     // Permission checks
     const canEditTask = (() => {
         if (!task || !currentUserId) return false;
+        if (task.canChangeStatus) return true;
         if (userRole === 'Administrator') return true;
         if (userRole === 'Manager') return true;
+        if (assignmentPermissions?.canAssignOthers) return true;
 
         const projectOwnerId = task.projectId?.ownerId?._id || task.projectId?.ownerId;
         if (projectOwnerId === currentUserId) return true;
@@ -187,6 +230,7 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
     })();
 
     const canDeleteComment = (comment: any) => {
+        if (comment.kind) return false;
         if (!comment || !currentUserId) return false;
         if (userRole === 'Administrator') return true;
         if (userRole === 'Manager') return true;
@@ -208,11 +252,19 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['task', taskId] });
             queryClient.invalidateQueries({ queryKey: ['myTasks'] });
+            queryClient.invalidateQueries({ queryKey: ['myActiveTasks'] });
             queryClient.invalidateQueries({ queryKey: ['projectTasks'] });
+            queryClient.invalidateQueries({ queryKey: ['kanbanBoard'] });
+            queryClient.invalidateQueries({ queryKey: ['taskActivity', taskId] });
+            queryClient.invalidateQueries({ queryKey: ['myReviews'] });
+            queryClient.invalidateQueries({ queryKey: ['projectStats'] });
             setIsEditing(false);
             showToast.success('Task updated successfully');
         },
         onError: (error: any) => {
+            if (error?.response?.status === 409) {
+                queryClient.invalidateQueries({ queryKey: ['task', taskId] });
+            }
             const errorMsg = error?.response?.data?.error || error.message || 'Failed to update task';
             const details = error?.response?.data?.details;
             showToast.error(details ? `${errorMsg}: ${details}` : errorMsg);
@@ -221,10 +273,16 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
 
     // ✅ Add comment mutation
     const addCommentMutation = useMutation({
-        mutationFn: (body: string) => api.post('/comments', { taskId, body, mentions: [] }),
+        mutationFn: (body: string) => api.post('/comments', {
+            taskId, body, replyToId: replyTo?.id, mentions: Object.values(selectedMentions),
+        }),
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['taskComments', taskId] });
             setNewComment('');
+            setReplyTo(undefined);
+            setSelectedMentions({});
+            queryClient.invalidateQueries({ queryKey: ['taskActivity', taskId] });
+            queryClient.invalidateQueries({ queryKey: ['notifications'] });
             showToast.success('Comment added');
         },
         onError: (error: any) => {
@@ -241,42 +299,6 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
         },
         onError: (error: any) => {
             showToast.error(error.response?.data?.error || 'Failed to delete comment');
-        },
-    });
-
-    // ✅ Add subtask mutation
-    const addSubtaskMutation = useMutation({
-        mutationFn: (title: string) => api.post(`/tasks/${taskId}/subtasks`, { title }),
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ['task', taskId] });
-            setNewSubtask('');
-            showToast.success('Subtask added');
-        },
-        onError: (error: any) => {
-            showToast.error(error.response?.data?.error || 'Failed to add subtask');
-        },
-    });
-
-    // ✅ Toggle subtask mutation
-    const toggleSubtaskMutation = useMutation({
-        mutationFn: (subtaskId: string) => api.patch(`/tasks/${taskId}/subtasks/${subtaskId}/toggle`),
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ['task', taskId] });
-        },
-        onError: (error: any) => {
-            showToast.error(error.response?.data?.error || 'Failed to toggle subtask');
-        },
-    });
-
-    // ✅ Delete subtask mutation
-    const deleteSubtaskMutation = useMutation({
-        mutationFn: (subtaskId: string) => api.delete(`/tasks/${taskId}/subtasks/${subtaskId}`),
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ['task', taskId] });
-            showToast.success('Subtask deleted');
-        },
-        onError: (error: any) => {
-            showToast.error(error.response?.data?.error || 'Failed to delete subtask');
         },
     });
 
@@ -316,6 +338,8 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
     const addDependencyMutation = useMutation({
         mutationFn: (blockedByTaskId: string) => api.post(`/tasks/${taskId}/dependencies`, { blockedByTaskId }),
         onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ['projectStats'] });
+            queryClient.invalidateQueries({ queryKey: ['projectTasks'] });
             queryClient.invalidateQueries({ queryKey: ['task', taskId] });
             setShowDependencyModal(false);
             setSelectedDependency('');
@@ -330,6 +354,8 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
     const removeDependencyMutation = useMutation({
         mutationFn: (dependencyId: string) => api.delete(`/tasks/${taskId}/dependencies/${dependencyId}`),
         onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ['projectStats'] });
+            queryClient.invalidateQueries({ queryKey: ['projectTasks'] });
             queryClient.invalidateQueries({ queryKey: ['task', taskId] });
             showToast.success('Dependency removed');
         },
@@ -380,7 +406,7 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
 
     // ✅ Stop timer mutation
     const stopTimerMutation = useMutation({
-        mutationFn: () => api.post('/time-tracking/timer/stop'),
+        mutationFn: () => api.post(`/time-tracking/tasks/${taskId}/timer/stop`),
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['activeTimer'] });
             queryClient.invalidateQueries({ queryKey: ['taskTimeEntries', taskId] });
@@ -394,7 +420,11 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
 
     // ==================== EVENT HANDLERS ====================
 
+    const ownerMissingForEdit = editData.status === 'IN_PROGRESS' && !editData.assigneeId &&
+        (task?.status !== editData.status || Boolean(task?.assigneeId));
+
     const handleSaveEdit = () => {
+        if (ownerMissingForEdit) return;
         if (!editData.title.trim()) {
             showToast.error('Task title is required');
             return;
@@ -404,16 +434,38 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
             title: editData.title,
             description: editData.description,
             priority: editData.priority,
-            status: editData.status,
-            dueDate: editData.dueDate || undefined,
+
+
             startDate: editData.startDate || undefined,
-            assigneeId: editData.assigneeId || undefined,
             estimatedHours: editData.estimatedHours ? parseFloat(editData.estimatedHours) : undefined,
             labels: editData.labels
                 ? editData.labels.split(',').map((l) => l.trim()).filter(Boolean)
                 : [],
         };
 
+        if (canChangeOwner && editData.assigneeId !== (task.assigneeId?._id || '')) {
+            payload.assigneeId = editData.assigneeId || null;
+        }
+        if (editData.dueDate !== (task.dueDate?.slice(0, 10) || '')) payload.dueDate = editData.dueDate || null;
+        if (task.canChangeStatus && !task.recurrenceSourceId && JSON.stringify(repeat) !== JSON.stringify(initialRepeat)) {
+            if (!isValidRecurrence(repeat)) {
+                showToast.error('Choose a valid recurrence schedule');
+                return;
+            }
+            payload.recurrence = recurrencePayload(repeat);
+        }
+        if (task.canChangeStatus && editData.status !== task.status) payload.status = editData.status;
+        if (task.canChangeStatus && editData.taskListId !== (task.taskListId?._id || '')) {
+            payload.taskListId = editData.taskListId || null;
+        }
+        if (task.reviewPermissions?.canManage && task.status !== 'DONE' &&
+            editData.reviewerId !== (task.reviewerId?._id || '')) {
+            payload.reviewerId = editData.reviewerId || null;
+        }
+        if (task.canChangeStatus) {
+            const changedFields = Object.entries(fieldValues).filter(([key, value]) => (task.customFields?.[key] ?? null) !== value);
+            if (changedFields.length) payload.customFields = Object.fromEntries(changedFields);
+        }
         updateTaskMutation.mutate(payload);
     };
 
@@ -421,13 +473,6 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
         e.preventDefault();
         if (newComment.trim()) {
             addCommentMutation.mutate(newComment);
-        }
-    };
-
-    const handleAddSubtask = (e: React.FormEvent) => {
-        e.preventDefault();
-        if (newSubtask.trim()) {
-            addSubtaskMutation.mutate(newSubtask);
         }
     };
 
@@ -495,6 +540,7 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
     // ==================== DATA PROCESSING ====================
 
     const commentsArray = Array.isArray(comments) ? comments : comments?.comments || [];
+    const latestFeedback = commentsArray.find((comment: any) => comment.kind === 'REVIEW_FEEDBACK');
     const availableTasksArray = Array.isArray(availableTasks) ? availableTasks : [];
     const projectMembersArray = Array.isArray(projectMembers) ? projectMembers : projectMembers?.members || [];
     const timeEntriesArray = Array.isArray(timeEntries) ? timeEntries : [];
@@ -522,8 +568,8 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
             <Modal isOpen={isOpen} onClose={onClose} title="Task Not Found" size="xl">
                 <div className="text-center py-12">
                     <p className="text-gray-500">Task not found or you don't have permission to view it.</p>
-                    <Button variant="secondary" className="mt-4" onClick={onClose}>
-                        Close
+                    <Button variant="secondary" className="mt-4" onClick={onBack || onClose}>
+                        {onBack ? 'Back to task' : 'Close'}
                     </Button>
                 </div>
             </Modal>
@@ -531,12 +577,18 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
     }
 
     const canEdit = canEditTask;
+    const isFollowing = Boolean(currentUserId && task.watchers?.some((watcher: { _id: string }) => watcher._id === currentUserId));
+    const canManageWatchers = Boolean(assignmentPermissions?.canAssignOthers);
+    const repeatLabel = initialRepeat.frequency ? frequencyLabels[initialRepeat.frequency] : undefined;
 
     // ==================== RENDER ====================
 
     return (
         <>
             <Modal isOpen={isOpen} onClose={onClose} title={isEditing ? 'Edit Task' : 'Task Details'} size="xl">
+                <input ref={fileInputRef} type="file" id={`file-upload-${taskId}`}
+                    onChange={handleFileSelect} disabled={uploadAttachmentMutation.isPending} className="hidden" />
+                {onBack && <Button size="sm" variant="secondary" className="mb-3" onClick={onBack}>Back to task</Button>}
                 <div className="grid grid-cols-3 gap-4">
                     {/* Main Content - Left 2 columns */}
                     <div className="col-span-2 space-y-4">
@@ -600,102 +652,9 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                         {/* Tab Content */}
                         {activeTab === 'details' && (
                             <div className="space-y-4">
-                                {/* Subtasks Section */}
-                                <div>
-                                    <div className="flex items-center justify-between mb-2">
-                                        <h3 className="text-sm font-semibold text-gray-900 flex items-center">
-                                            <CheckSquare className="w-4 h-4 mr-2" />
-                                            Subtasks
-                                        </h3>
-                                        {task.subtasks && task.subtasks.length > 0 && (
-                                            <span className="text-xs text-gray-500">
-                                                {task.subtasks.filter((s: any) => s.isCompleted).length} of {task.subtasks.length} completed
-                                            </span>
-                                        )}
-                                    </div>
-
-                                    {task.subtasks && task.subtasks.length > 0 && (
-                                        <>
-                                            <div className="w-full bg-gray-200 rounded-full h-2 mb-2">
-                                                <div
-                                                    className="bg-blue-600 h-2 rounded-full transition-all"
-                                                    style={{
-                                                        width: `${(task.subtasks.filter((s: any) => s.isCompleted).length / task.subtasks.length) * 100}%`,
-                                                    }}
-                                                />
-                                            </div>
-
-                                            <div className="space-y-1.5 mb-2">
-                                                {task.subtasks.map((subtask: any) => (
-                                                    <div
-                                                        key={subtask._id}
-                                                        className="flex items-center gap-2 p-2 bg-gray-50 rounded-lg hover:bg-gray-100 transition-colors group"
-                                                    >
-                                                        <input
-                                                            type="checkbox"
-                                                            checked={subtask.isCompleted}
-                                                            onChange={() => toggleSubtaskMutation.mutate(subtask._id)}
-                                                            disabled={toggleSubtaskMutation.isPending}
-                                                            className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-2 focus:ring-blue-500 cursor-pointer"
-                                                        />
-                                                        <span
-                                                            className={`text-sm flex-1 ${subtask.isCompleted ? 'line-through text-gray-400' : 'text-gray-700'}`}
-                                                        >
-                                                            {subtask.title}
-                                                        </span>
-                                                        {canEdit && (
-                                                            <button
-                                                                onClick={() => {
-                                                                    setConfirmDialog({
-                                                                        isOpen: true,
-                                                                        title: 'Delete Subtask',
-                                                                        message: `Delete subtask "${subtask.title}"?`,
-                                                                        onConfirm: () => deleteSubtaskMutation.mutate(subtask._id),
-                                                                        variant: 'danger',
-                                                                    });
-                                                                }}
-                                                                disabled={deleteSubtaskMutation.isPending}
-                                                                className="p-1 text-red-600 hover:bg-red-50 rounded transition-colors opacity-0 group-hover:opacity-100"
-                                                                title="Delete subtask"
-                                                            >
-                                                                <Trash2 className="w-3.5 h-3.5" />
-                                                            </button>
-                                                        )}
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </>
-                                    )}
-
-                                    {(!task.subtasks || task.subtasks.length === 0) && (
-                                        <div className="text-center py-4 text-gray-400 bg-gray-50 rounded-lg">
-                                            <CheckSquare className="w-8 h-8 mx-auto mb-2 text-gray-300" />
-                                            <p className="text-sm">No subtasks yet</p>
-                                            <p className="text-xs text-gray-500 mt-1">Add subtasks to break down this task</p>
-                                        </div>
-                                    )}
-
-                                    {/* Add Subtask Form */}
-                                    <form onSubmit={handleAddSubtask} className="flex gap-2 mt-2">
-                                        <Input
-                                            type="text"
-                                            placeholder="Add a new subtask..."
-                                            value={newSubtask}
-                                            onChange={(e) => setNewSubtask(e.target.value)}
-                                            className="flex-1"
-                                            disabled={addSubtaskMutation.isPending}
-                                        />
-                                        <Button
-                                            type="submit"
-                                            variant="secondary"
-                                            size="sm"
-                                            disabled={!newSubtask.trim() || addSubtaskMutation.isPending}
-                                            isLoading={addSubtaskMutation.isPending}
-                                        >
-                                            <Plus className="w-4 h-4" />
-                                        </Button>
-                                    </form>
-                                </div>
+                                <TaskSubtasks taskId={taskId} projectId={task.projectId?._id}
+                                    currentUserId={currentUserId} subtasks={task.subtasks || []}
+                                    permissions={task.subtaskPermissions} />
 
                                 {/* Attachments Section */}
                                 <div>
@@ -760,15 +719,6 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
 
                                     {/* Upload Attachment */}
                                     <div>
-                                        <input
-                                            ref={fileInputRef}
-                                            type="file"
-                                            id={`file-upload-${taskId}`}
-                                            onChange={handleFileSelect}
-                                            disabled={uploadAttachmentMutation.isPending}
-                                            className="hidden"
-                                            accept="*"
-                                        />
                                         <label
                                             htmlFor={`file-upload-${taskId}`}
                                             className={`flex items-center justify-center w-full px-4 py-2 border-2 border-dashed rounded-lg cursor-pointer transition-colors ${uploadAttachmentMutation.isPending
@@ -809,19 +759,23 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                             {task.dependencies.map((dep: any) => (
                                                 <div
                                                     key={dep._id}
-                                                    className="flex items-center justify-between p-2 bg-amber-50 border border-amber-200 rounded-lg"
+                                                    className={`flex items-center justify-between rounded-lg border p-2 ${dep.status === 'DONE'
+                                                        ? 'border-gray-200 bg-gray-50' : 'border-amber-200 bg-amber-50'}`}
                                                 >
                                                     <div className="flex items-center gap-2 flex-1">
                                                         <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
                                                         <div className="flex-1 min-w-0">
-                                                            <p className="text-sm font-medium text-gray-900 truncate">{dep.title}</p>
-                                                            <p className="text-xs text-gray-500">Blocked by this task</p>
+                                                            <button type="button" onClick={() => onOpenTask(dep._id)}
+                                                                className="block truncate text-left text-sm font-medium text-blue-700 hover:underline">
+                                                                {dep.title}
+                                                            </button>
+                                                            <p className="text-xs text-gray-500">{dep.status === 'DONE' ? 'Dependency complete' : 'Waiting for this task'}</p>
                                                         </div>
                                                         <Badge variant={dep.status === 'DONE' ? 'success' : 'warning'} size="sm">
                                                             {dep.status?.replace('_', ' ')}
                                                         </Badge>
                                                     </div>
-                                                    {canEdit && (
+                                                    {task.subtaskPermissions?.canManage && (
                                                         <button
                                                             onClick={() => {
                                                                 setConfirmDialog({
@@ -851,7 +805,7 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                     )}
 
                                     {/* Add Dependency Button */}
-                                    {canEdit && (
+                                    {task.subtaskPermissions?.canManage && (
                                         <Button
                                             variant="secondary"
                                             size="sm"
@@ -886,7 +840,7 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                                             <p className="text-xs text-gray-500">{watcher.email}</p>
                                                         </div>
                                                     </div>
-                                                    {canEdit && watcher._id !== currentUserId && (
+                                                    {canManageWatchers && watcher._id !== currentUserId && (
                                                         <button
                                                             onClick={() => {
                                                                 setConfirmDialog({
@@ -914,8 +868,14 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                         </div>
                                     )}
 
-                                    {/* Add Watcher Button */}
-                                    {canEdit && (
+                                    {currentUserId && (task.canFollow || isFollowing) && (
+                                        <Button variant="secondary" size="sm" className="mb-2 w-full" aria-pressed={isFollowing}
+                                            disabled={addWatcherMutation.isPending || removeWatcherMutation.isPending}
+                                            onClick={() => isFollowing ? removeWatcherMutation.mutate(currentUserId) : addWatcherMutation.mutate(currentUserId)}>
+                                            {isFollowing ? 'Unfollow task' : 'Follow task'}
+                                        </Button>
+                                    )}
+                                    {canManageWatchers && (
                                         <Button
                                             variant="secondary"
                                             size="sm"
@@ -941,7 +901,9 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                         </div>
                                     ) : commentsArray.length > 0 ? (
                                         commentsArray.map((comment: any) => (
-                                            <div key={comment._id} className="p-2 bg-gray-50 rounded-lg group">
+                                            <div key={comment._id} id={`comment-${comment._id}`}
+                                                ref={focusedComment === comment._id ? focusedCommentRef : undefined}
+                                                className={`p-2 rounded-lg group ${focusedComment === comment._id ? 'bg-blue-50 ring-1 ring-blue-300' : 'bg-gray-50'}`}>
                                                 <div className="flex items-start justify-between mb-1">
                                                     <div className="flex items-center gap-2 flex-1">
                                                         <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center flex-shrink-0">
@@ -977,7 +939,16 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                                         </button>
                                                     )}
                                                 </div>
-                                                <p className="text-sm text-gray-700 whitespace-pre-wrap ml-10">{comment.body}</p>
+                                                <div className="ml-10 space-y-1">
+                                                    {comment.replyToId && (
+                                                        <button type="button" className="text-xs text-blue-700" onClick={() => setFocusedComment(comment.replyToId)}>
+                                                            View original comment
+                                                        </button>
+                                                    )}
+                                                    <p className="text-sm text-gray-700 whitespace-pre-wrap">{comment.body}</p>
+                                                    <button type="button" className="text-xs text-blue-700"
+                                                        onClick={() => setReplyTo({ id: comment._id, author: comment.authorId?.name || 'this comment' })}>Reply</button>
+                                                </div>
                                             </div>
                                         ))
                                     ) : (
@@ -989,15 +960,34 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                     )}
                                 </div>
 
+                                {focusedComment && !commentsLoading && !commentsArray.some((comment: any) => comment._id === focusedComment) && (
+                                    <p className="text-xs text-gray-600">The linked comment is unavailable.</p>
+                                )}
+                                {replyTo && (
+                                    <div className="flex justify-between text-sm text-gray-700">
+                                        <span>Replying to {replyTo.author}</span>
+                                        <button type="button" onClick={() => setReplyTo(undefined)} className="text-blue-700">Cancel reply</button>
+                                    </div>
+                                )}
                                 {/* Add Comment Form */}
                                 <form onSubmit={handleAddComment} className="flex gap-2 pt-2 border-t border-gray-200">
                                     <MentionInput
                                         value={newComment}
-                                        onChange={setNewComment}
+                                        onChange={(value) => {
+                                            setNewComment(value);
+                                            setSelectedMentions((selected) => Object.fromEntries(
+                                                Object.entries(selected).filter(([name]) => value.toLowerCase().includes(`@${name}`)),
+                                            ));
+                                        }}
+                                        onMention={(id, name) => setSelectedMentions((selected) => ({ ...selected, [name.toLowerCase()]: id }))}
                                         placeholder="Add a comment... Use @ to mention someone"
                                         projectId={task?.projectId?._id}
                                         disabled={addCommentMutation.isPending}
                                     />
+                                    <Button type="button" variant="secondary" size="sm" aria-label="Attach updated file"
+                                        disabled={uploadAttachmentMutation.isPending} onClick={() => fileInputRef.current?.click()}>
+                                        <Paperclip className="w-4 h-4" />
+                                    </Button>
                                     <Button
                                         type="submit"
                                         variant="primary"
@@ -1028,7 +1018,7 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                             <h4 className="text-sm font-semibold text-gray-900">Time Tracker</h4>
                                             <p className="text-xs text-gray-600 mt-1">
                                                 {hasActiveTimerForTask
-                                                    ? `Running for ${formatDuration(activeTimer?.duration || 0)}`
+                                                    ? `Running for ${formatDuration(activeTimer?.elapsedMinutes || 0)}`
                                                     : 'Start tracking time on this task'}
                                             </p>
                                         </div>
@@ -1129,36 +1119,44 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                     <select
                                         value={editData.status}
                                         onChange={(e) => setEditData({ ...editData, status: e.target.value })}
-                                        disabled={updateTaskMutation.isPending}
+                                        disabled={updateTaskMutation.isPending || !task.canChangeStatus || isReviewStatus(task.status)}
                                         className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100"
                                     >
-                                        <option value="TODO">To Do</option>
-                                        <option value="IN_PROGRESS">In Progress</option>
-                                        <option value="REVIEW">Review</option>
-                                        <option value="DONE">Done</option>
-                                        <option value="BLOCKED">Blocked</option>
+                                        {taskStatuses.filter(([status]) => status === task.status || (!isReviewStatus(status) && status !== 'CANCELED'))
+                                            .map(([status, label]) => <option key={status} value={status}>{label}</option>)}
                                     </select>
                                 </div>
 
-                                <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center">
-                                        <UserPlus className="w-3.5 h-3.5 mr-1.5" />
-                                        Assign To
+                                <TaskListSelect lists={taskLists} value={editData.taskListId}
+                                    disabled={!task.canChangeStatus || updateTaskMutation.isPending}
+                                    onChange={(taskListId) => setEditData({ ...editData, taskListId })} />
+                                {task.reviewPermissions?.canManage && task.status !== 'DONE' && (
+                                    <label className="block text-sm font-medium text-gray-700">
+                                        Reviewer
+                                        <select value={editData.reviewerId} disabled={membersLoading || updateTaskMutation.isPending}
+                                            onChange={(event) => setEditData({ ...editData, reviewerId: event.target.value })}
+                                            className="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
+                                            <option value="" disabled={task.status === 'REVIEW'}>Use project default</option>
+                                            {projectMembersArray.filter((member: any) =>
+                                                member._id !== editData.assigneeId &&
+                                                ['CONTRIBUTOR', 'PROJECT_ADMIN'].includes(member.projectRole))
+                                                .map((member: any) => <option key={member._id} value={member._id}>{member.name}</option>)}
+                                        </select>
                                     </label>
-                                    <select
-                                        value={editData.assigneeId}
-                                        onChange={(e) => setEditData({ ...editData, assigneeId: e.target.value })}
-                                        disabled={membersLoading || updateTaskMutation.isPending}
-                                        className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100"
-                                    >
-                                        <option value="">Unassigned</option>
-                                        {projectMembersArray.map((member: any) => (
-                                            <option key={member._id} value={member._id}>
-                                                {member.name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
+                                )}
+                                <TaskOwnerSelect
+                                    value={editData.assigneeId}
+                                    onChange={(ownerId) => setEditData({ ...editData, assigneeId: ownerId })}
+                                    selfId={selfId}
+                                    currentOwner={task.assigneeId}
+                                    required={editData.status === 'IN_PROGRESS' || task.status === 'REVIEW'}
+                                    members={assignmentPermissions?.canAssignOthers ? projectMembersArray : undefined}
+                                    disabled={!canChangeOwner || membersLoading || updateTaskMutation.isPending}
+                                />
+
+                                {ownerMissingForEdit && (
+                                    <p role="status" className="text-sm text-amber-800">Choose an owner or move the task to a backlog status.</p>
+                                )}
 
                                 <div>
                                     <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -1219,6 +1217,10 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                     />
                                 </div>
 
+                                {task.canChangeStatus && <TaskFieldValues fields={customFields} values={fieldValues} onChange={setFieldValues} />}
+                                {task.canChangeStatus && !task.recurrenceSourceId && (
+                                    <RecurrenceFields value={repeat} onChange={setRepeat} suggestedStart={editData.startDate} singleColumn />
+                                )}
                                 <div>
                                     <label className="block text-sm font-medium text-gray-700 mb-1">Labels</label>
                                     <Input
@@ -1241,6 +1243,19 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                     </Badge>
                                 </div>
 
+                                <TaskReviewPanel key={taskId} taskId={taskId}
+                                    reviewer={task.reviewerId?.name}
+                                    defaultReviewer={Boolean(task.projectId?.defaultReviewerId && task.projectId.defaultReviewerId !== task.assigneeId?._id)}
+                                    permissions={task.reviewPermissions} blocked={task.isBlocked}
+                                    unfinishedSubtasks={task.unfinishedRequiredSubtasks} hasFeedback={Boolean(latestFeedback)} />
+                                {latestFeedback && (
+                                    <Button size="sm" variant="secondary" onClick={() => {
+                                        setFocusedComment(latestFeedback._id);
+                                        setActiveTab('comments');
+                                    }}>View latest review feedback</Button>
+                                )}
+                                <p className="text-sm text-gray-600">Task list: {task.taskListId?.name || 'No task list'}</p>
+
                                 <div>
                                     <label className="text-xs text-gray-500 block mb-1">Priority</label>
                                     <Badge variant={getPriorityColor(task.priority)} size="md">
@@ -1251,7 +1266,7 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                 <div>
                                     <label className="text-xs text-gray-500 block mb-1.5 flex items-center">
                                         <User className="w-3 h-3 mr-1" />
-                                        Assignee
+                                        Task owner
                                     </label>
                                     {task.assigneeId ? (
                                         <div className="flex items-center gap-2">
@@ -1266,7 +1281,19 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                             </div>
                                         </div>
                                     ) : (
-                                        <span className="text-sm text-gray-400 italic">Unassigned</span>
+                                        <div className="flex items-center gap-2">
+                                            <span className="text-sm text-gray-400 italic">Unassigned</span>
+                                            {canClaimTask && (
+                                                <Button
+                                                    size="sm"
+                                                    variant="secondary"
+                                                    disabled={updateTaskMutation.isPending}
+                                                    onClick={() => updateTaskMutation.mutate({ assigneeId: selfId })}
+                                                >
+                                                    Assign to me
+                                                </Button>
+                                            )}
+                                        </div>
                                     )}
                                 </div>
 
@@ -1285,6 +1312,20 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                     </label>
                                     <span className="text-sm text-gray-700">{task.dueDate ? formatDate(task.dueDate) : 'No due date'}</span>
                                 </div>
+
+                                <TaskFieldValues fields={customFields} values={task.customFields || {}} />
+                                {(repeatLabel || task.recurrenceSourceId) && (
+                                    <div>
+                                        <p className="mb-1 text-xs text-gray-500">Recurrence</p>
+                                        {repeatLabel && <p className="text-sm text-gray-700">
+                                            {repeatLabel}
+                                            {task.recurrence.nextRun && (!task.recurrence.endDate || task.recurrence.nextRun <= task.recurrence.endDate)
+                                                ? ` · Next ${task.recurrence.nextRun.slice(0, 10)}` : task.recurrence.endDate ? ' · Ended' : ''}
+                                        </p>}
+                                        {task.recurrenceSourceId && <button type="button" className="text-sm text-blue-700 underline"
+                                            onClick={() => onOpenTask(task.recurrenceSourceId)}>Original task</button>}
+                                    </div>
+                                )}
 
                                 {task.estimatedHours && (
                                     <div>
@@ -1331,7 +1372,10 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                         )}
 
                         {/* Action Buttons */}
-                        <div className="pt-3 border-t border-gray-200">
+                        <div className="space-y-2 border-t border-gray-200 pt-3">
+                            {!isEditing && task.canSaveAsTemplate && task.projectId?._id && (
+                                <SaveTaskTemplate taskId={task._id} projectId={task.projectId._id} title={task.title} />
+                            )}
                             {isEditing ? (
                                 <div className="space-y-2">
                                     <Button
@@ -1339,7 +1383,7 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                         className="w-full"
                                         onClick={handleSaveEdit}
                                         isLoading={updateTaskMutation.isPending}
-                                        disabled={!editData.title.trim()}
+                                        disabled={ownerMissingForEdit || !editData.title.trim() || (task.canChangeStatus && !task.recurrenceSourceId && !isValidRecurrence(repeat))}
                                     >
                                         Save Changes
                                     </Button>
@@ -1357,6 +1401,8 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                                     dueDate: task.dueDate ? new Date(task.dueDate).toISOString().split('T')[0] : '',
                                                     startDate: task.startDate ? new Date(task.startDate).toISOString().split('T')[0] : '',
                                                     assigneeId: task.assigneeId?._id || '',
+                reviewerId: task.reviewerId?._id || '',
+                taskListId: task.taskListId?._id || '',
                                                     estimatedHours: task.estimatedHours?.toString() || '',
                                                     labels: task.labels?.join(', ') || '',
                                                 });
@@ -1368,7 +1414,7 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                                     </Button>
                                 </div>
                             ) : canEdit ? (
-                                <Button variant="secondary" className="w-full" onClick={() => setIsEditing(true)}>
+                                <Button variant="secondary" className="w-full" onClick={() => { setFieldValues(task.customFields || {}); setRepeat(initialRepeat); setIsEditing(true); }}>
                                     Edit Task
                                 </Button>
                             ) : (
@@ -1387,8 +1433,14 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                     <div className="bg-white rounded-lg p-6 max-w-md w-full">
                         <h3 className="text-lg font-semibold mb-4">Add Blocking Task</h3>
                         <p className="text-sm text-gray-600 mb-4">
-                            Select a task that must be completed before this task can be worked on.
+                            Select a task that must be complete before this task can be approved.
                         </p>
+                        <input type="search" aria-label="Search blocking tasks" placeholder="Search project tasks"
+                            value={dependencySearch} onChange={(event) => {
+                                setDependencySearch(event.target.value);
+                                setSelectedDependency('');
+                            }}
+                            className="mb-2 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
                         <select
                             value={selectedDependency}
                             onChange={(e) => setSelectedDependency(e.target.value)}
@@ -1450,7 +1502,7 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
                         >
                             <option value="">Select a member...</option>
                             {projectMembersArray
-                                .filter((member: any) => !task.watchers?.some((w: any) => w._id === member._id))
+                                .filter((member: any) => member.isActive !== false && !task.watchers?.some((w: any) => w._id === member._id))
                                 .map((member: any) => (
                                     <option key={member._id} value={member._id}>
                                         {member.name} - {member.email}
@@ -1497,4 +1549,15 @@ const TaskDetailModal: FC<TaskDetailModalProps> = ({ isOpen, onClose, taskId }) 
     );
 };
 
-export default TaskDetailModal;
+function TaskDetailNavigation(props: TaskDetailModalProps) {
+    const [history, setHistory] = useState([props.taskId]);
+    const taskId = history[history.length - 1];
+    return <TaskDetailContent {...props} key={`${taskId}:${props.initialCommentId || ""}`} taskId={taskId}
+        initialCommentId={history.length === 1 ? props.initialCommentId : undefined}
+        onOpenTask={(next) => setHistory((stack) => [...stack, next])}
+        onBack={history.length > 1 ? () => setHistory((stack) => stack.slice(0, -1)) : undefined} />;
+}
+
+export default function TaskDetailModal(props: TaskDetailModalProps) {
+    return <TaskDetailNavigation key={props.taskId} {...props} />;
+}

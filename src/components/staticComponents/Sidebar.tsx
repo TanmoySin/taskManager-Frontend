@@ -4,7 +4,7 @@ import { NavLink } from 'react-router-dom';
 import {
     LayoutDashboard, CheckSquare, FolderKanban, Users,
     ChevronLeft, ChevronRight, Settings, Trello, UserCog, User,
-    Trash2
+    Trash2, BarChart3
 } from 'lucide-react';
 import { useAppSelector } from '../../store/hooks';
 
@@ -21,13 +21,14 @@ const Sidebar: FC<SidebarProps> = ({ isExpanded, onToggleSidebar }) => {
         { path: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
         { path: '/my-tasks', icon: CheckSquare, label: 'My Tasks' },
         { path: '/projects', icon: FolderKanban, label: 'Projects' },
+        ...(user?.role && user.role !== 'Client' ? [{ path: '/task-workload', icon: BarChart3, label: 'Task Workload' }] : []),
         { path: '/kanban', icon: Trello, label: 'Kanban Board' },
         { path: '/workspaces', icon: Users, label: 'Workspaces' },
     ];
 
     // ✅ Admin/Manager only items
     const adminMenuItems = user?.role === 'Administrator' || user?.role === 'Manager'
-        ? [{ path: '/users', icon: UserCog, label: 'User Management' }, { path: '/admin/system-reset', icon: Trash2, label: 'System Reset' }]
+        ? [{ path: '/users', icon: UserCog, label: 'User Management' }, ...(import.meta.env.DEV && user.role === 'Administrator' ? [{ path: '/admin/system-reset', icon: Trash2, label: 'System Reset' }] : [])]
         : [];
 
     const allMenuItems = [...menuItems, ...adminMenuItems];
@@ -40,7 +41,7 @@ const Sidebar: FC<SidebarProps> = ({ isExpanded, onToggleSidebar }) => {
                     <>
                         <div className="flex items-center space-x-2">
                             <img
-                                src="/public/Tanmoy.jpg"
+                                src={`${import.meta.env.BASE_URL}Tanmoy.jpg`}
                                 alt="TaskManager Logo"
                                 className="w-8 h-8 rounded-lg object-cover"
                             />
@@ -61,7 +62,7 @@ const Sidebar: FC<SidebarProps> = ({ isExpanded, onToggleSidebar }) => {
                         className="w-full flex flex-row items-center space-y-2"
                     >
                         <img
-                            src="/public/Tanmoy.jpg"
+                            src={`${import.meta.env.BASE_URL}Tanmoy.jpg`}
                             alt="TaskManager Logo"
                             className="w-8 h-8 rounded-lg object-cover"
                         />

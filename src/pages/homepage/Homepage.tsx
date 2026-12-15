@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAppDispatch } from '../../store/hooks';
 import { setSession } from '../../store/authSlice';
 import api from '../../lib/api';
@@ -8,12 +8,13 @@ import Input from '../../components/ui/Input';
 import { CheckCircle2, BarChart3, Users, Clock, AlertCircle } from 'lucide-react';
 
 export default function Homepage() {
-    const [email, setEmail] = useState('admin@taskmanager.com');
-    const [password, setPassword] = useState('Admin@123');
+    const [email, setEmail] = useState('');
+    const [password, setPassword] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState('');
     const [needsVerification, setNeedsVerification] = useState(false);
     const navigate = useNavigate();
+    const { state } = useLocation();
     const dispatch = useAppDispatch();
 
     const handleLogin = async (e: React.FormEvent) => {
@@ -24,9 +25,9 @@ export default function Homepage() {
 
         try {
             const response = await api.post('/auth/login', { email, password });
-            const { user, sessionId } = response.data;
+            const { user } = response.data;
 
-            dispatch(setSession({ user, sessionId }));
+            dispatch(setSession({ user }));
             navigate('/dashboard');
         } catch (err: any) {
             const errorMsg = err.response?.data?.error || 'Invalid credentials';
@@ -92,6 +93,9 @@ export default function Homepage() {
                         <p className="text-gray-600 text-sm">Sign in to continue to your workspace</p>
                     </div>
 
+                    {state?.invitationAccepted && <p role="status" className="mb-4 rounded-lg bg-green-50 p-3 text-sm text-green-800">
+                        Invitation accepted. Sign in with the password you just set.
+                    </p>}
                     {error && (
                         <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg">
                             <div className="flex items-start space-x-2">

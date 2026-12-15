@@ -1,37 +1,40 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 
-interface User {
+export interface User {
   id: string;
   email: string;
   name: string;
   role: "Administrator" | "Manager" | "Employee" | "Client";
   isEmailVerified: boolean;
   avatarUrl?: string;
+  createdAt?: string;
 }
 
-interface SessionInfo {
+export interface SessionStatus {
   isActive: boolean;
   idleTimeRemaining: number;
   absoluteTimeRemaining: number;
   lastActivity: number;
   createdAt: number;
+  expiresAt: number;
+  warningAt: number;
+  serverTime: number;
+  canExtend: boolean;
 }
+
+type SessionInfo = SessionStatus & { receivedAt: number };
 
 interface AuthState {
   user: User | null;
   isAuthenticated: boolean;
-  sessionId: string | null;
   sessionInfo: SessionInfo | null;
-  isSessionWarning: boolean;
   isCheckingSession: boolean;
 }
 
 const initialState: AuthState = {
   user: null,
   isAuthenticated: false,
-  sessionId: null,
   sessionInfo: null,
-  isSessionWarning: false,
   isCheckingSession: false,
 };
 
@@ -43,19 +46,21 @@ const authSlice = createSlice({
       state,
       action: PayloadAction<{
         user: User;
-        sessionId: string;
         sessionInfo?: SessionInfo;
       }>
     ) => {
       state.user = action.payload.user;
-      state.sessionId = action.payload.sessionId;
       state.sessionInfo = action.payload.sessionInfo || null;
       state.isAuthenticated = true;
-      state.isSessionWarning = false;
     },
     updateSessionInfo: (state, action: PayloadAction<SessionInfo>) => {
+      if (!state.isAuthenticated || (state.sessionInfo?.serverTime ?? 0) > action.payload.serverTime) return;
       state.sessionInfo = action.payload;
-      state.isSessionWarning = action.payload.idleTimeRemaining < 120000; // 2min
+    },
+    updateProfile: (state, action: PayloadAction<User>) => {
+      if (state.isAuthenticated && (!state.user?.id || state.user.id === action.payload.id)) {
+        state.user = action.payload;
+      }
     },
     setCheckingSession: (state, action: PayloadAction<boolean>) => {
       state.isCheckingSession = action.payload;
@@ -63,14 +68,12 @@ const authSlice = createSlice({
     logout: (state) => {
       state.user = null;
       state.isAuthenticated = false;
-      state.sessionId = null;
       state.sessionInfo = null;
-      state.isSessionWarning = false;
       state.isCheckingSession = false;
     },
   },
 });
 
-export const { setSession, updateSessionInfo, setCheckingSession, logout } =
+export const { setSession, updateSessionInfo, updateProfile, setCheckingSession, logout } =
   authSlice.actions;
 export default authSlice.reducer;

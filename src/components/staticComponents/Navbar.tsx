@@ -20,7 +20,7 @@ const Navbar: FC<NavbarProps> = () => {
     const [showTimerModal, setShowTimerModal] = useState(false);
     const { data: activeTimer } = useActiveTimer();
     const hasActiveTimer = activeTimer?.isRunning || false;
-    const timerDuration = activeTimer?.duration || 0;
+    const timerDuration = activeTimer?.elapsedMinutes || 0;
 
     const formatDuration = (minutes: number) => {
         const hours = Math.floor(minutes / 60);

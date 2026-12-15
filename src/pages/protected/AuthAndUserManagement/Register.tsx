@@ -15,6 +15,7 @@ export default function Register() {
     const [isLoading, setIsLoading] = useState(false);
     const [error, setError] = useState('');
     const [success, setSuccess] = useState(false);
+    const [verificationEmailSent, setVerificationEmailSent] = useState(true);
     const navigate = useNavigate();
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -33,20 +34,20 @@ export default function Register() {
             return;
         }
 
-        if (formData.password.length < 6) {
-            setError('Password must be at least 6 characters');
+        if (formData.password.length < 12) {
+            setError('Password must be at least 12 characters');
             setIsLoading(false);
             return;
         }
 
         try {
-            await api.post('/auth/register', {
+            const { data } = await api.post('/auth/register', {
                 name: formData.name,
                 email: formData.email,
                 password: formData.password,
-                role: 'Employee', // Default role
             });
 
+            setVerificationEmailSent(data.verificationEmailSent !== false);
             setSuccess(true);
         } catch (err: any) {
             setError(err.response?.data?.error || 'Registration failed');
@@ -64,7 +65,7 @@ export default function Register() {
                     </div>
                     <h2 className="text-2xl font-bold text-gray-900 mb-2">Check your email</h2>
                     <p className="text-gray-600 mb-6">
-                        We've sent a verification link to <strong>{formData.email}</strong>
+                        {verificationEmailSent ? <>We’ve sent a verification link to <strong>{formData.email}</strong>.</> : 'Your account was created. Use the sign-in screen to request another verification email.'}
                     </p>
                     <p className="text-sm text-gray-500 mb-6">
                         Click the link in the email to verify your account. The link will expire in 24 hours.
@@ -142,7 +143,7 @@ export default function Register() {
                             onChange={handleChange}
                             required
                             autoComplete="new-password"
-                            helperText="Must be at least 6 characters"
+                            helperText="Must be at least 12 characters"
                         />
 
                         <Input

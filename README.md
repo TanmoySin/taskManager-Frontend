@@ -2,7 +2,9 @@
 
 **React + TypeScript application for modern project and time management**
 
-A comprehensive UI for managing workspaces, projects, tasks, Kanban boards, time tracking, and timesheet approvals with role-based access control.
+A web application for assigning work, tracking progress, and reviewing completed tasks. Every task in progress has one accountable owner. When review is required, a separate reviewer can approve the work or request changes, and the owner can resubmit it.
+
+The backend repository is private. Message me on LinkedIn to request a guided demo using fictional projects and accounts.
 
 ---
 
@@ -102,7 +104,7 @@ A comprehensive UI for managing workspaces, projects, tasks, Kanban boards, time
 
 ## Tech Stack
 
-- **React** 18+ with TypeScript
+- **React** 19 with TypeScript
 - **Vite** for fast development and build
 - **React Router** for navigation
 - **TanStack Query (React Query)** for server state and caching
@@ -117,8 +119,26 @@ A comprehensive UI for managing workspaces, projects, tasks, Kanban boards, time
 
 ### Prerequisites
 
-- **Node.js** v18+ and npm/yarn
+- **Node.js** 22.12 or later and npm
 - Backend API running (see backend README)
 
 ### Installation
+
+```bash
+npm ci
+cp -n .env.example .env.local
+npm run dev
+```
+
+Open [http://localhost:8000](http://localhost:8000/). The frontend uses same-origin `/api` requests and Vite proxies them to `API_PROXY_TARGET`, which defaults to `http://127.0.0.1:3001`. The backend README covers MongoDB, Redis, the local administrator account, and the current feature review.
+
+### Verify the build
+
+```bash
+npm ci
+npm run build
+npm run preview
+```
+
+The build writes the static frontend to `dist/`. The preview server serves that build locally and forwards `/api` to the configured backend. To use the application, run the backend alongside the preview. A static host by itself can serve the frontend files, while authenticated features require a backend reachable through same-origin `/api`.
 

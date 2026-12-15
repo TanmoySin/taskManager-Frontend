@@ -22,14 +22,15 @@ const EmployeeDashboard: FC = () => {
 
     // Get my tasks
     const { data: myTasksRaw, isLoading: tasksLoading, refetch: refetchTasks } = useQuery({
-        queryKey: ['myTasks'],
+        queryKey: ['myTasks', user?.id],
         queryFn: async () => {
             const response = await api.get('/tasks/my-tasks');
             return response.data;
         },
+        staleTime: 0,
     });
 
-    const myTasks: any[] = Array.isArray(myTasksRaw) ? myTasksRaw : [];
+    const myTasks: any[] = myTasksRaw?.tasks ?? [];
 
     // Get productivity stats
     const { data: productivityData, isLoading: productivityLoading, refetch: refetchProductivity } = useProductivityStats('week');

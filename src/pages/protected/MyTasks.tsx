@@ -1,3 +1,5 @@
+import { dueDateOptions, dueDateParams, isReviewStatus, taskStatuses } from '../../lib/taskViews';
+import TaskPagination from '../../components/ui/TaskPagination';
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "../../lib/api";
@@ -36,6 +38,30 @@ export default function MyTasks() {
     const [groupBy, setGroupBy] = useState<'none' | 'status' | 'priority' | 'project'>('none');
     const [selectedTasks, setSelectedTasks] = useState<string[]>([]);
 
+    const [view, setView] = useState<'tasks' | 'reviews' | 'subtasks'>('tasks');
+    const reviewQueue = view === 'reviews';
+    const subtaskQueue = view === 'subtasks';
+    const [page, setPage] = useState(1);
+    const [dueFilter, setDueFilter] = useState('ALL');
+    const filters = {
+        search: searchQuery || undefined,
+        status: view !== 'tasks' || statusFilter === 'ALL' ? undefined : statusFilter,
+        priority: priorityFilter === 'ALL' ? undefined : priorityFilter,
+        sortBy,
+        sortOrder,
+        ...(!subtaskQueue && dueDateParams(dueFilter)),
+    };
+    const changePage = (next: number) => { setPage(next); setSelectedTasks([]); };
+    const changeQueue = (next: typeof view) => {
+        if (next === view) return;
+        setView(next);
+        setSearchQuery('');
+        setStatusFilter('ALL');
+        setPriorityFilter('ALL');
+        setDueFilter('ALL');
+        changePage(1);
+    };
+
     // Confirm dialog state
     const [confirmDialog, setConfirmDialog] = useState<{
         isOpen: boolean;
@@ -53,20 +79,19 @@ export default function MyTasks() {
 
     // ✅ Fetch my tasks
     const { data: tasksResponse, isLoading } = useQuery({
-        queryKey: ['myTasks'],
+        queryKey: [subtaskQueue ? 'mySubtasks' : reviewQueue ? 'myReviews' : 'myTasks', user?.id, filters, page],
         queryFn: async () => {
-            const response = await api.get('/tasks/my-tasks');
-            console.log('Raw API Response:', response.data);
+            const response = await api.get(subtaskQueue ? '/tasks/my-subtasks' : reviewQueue ? '/tasks/my-reviews' : '/tasks/my-tasks', { params: { ...filters, page } });
             return response.data;
         },
+        staleTime: 0,
+        refetchInterval: 30000,
     });
 
     // Extract tasks from response object
-    const tasks = tasksResponse?.tasks || [];
+    const tasks: any[] = tasksResponse?.tasks || [];
     const pagination = tasksResponse?.pagination;
 
-    console.log('Current User ID:', user?.id);
-    console.log('Current User:', user);
 
     // ✅ MODIFIED: Update status mutation (with Toast)
     const updateStatusMutation = useMutation({
@@ -75,6 +100,9 @@ export default function MyTasks() {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['myTasks'] });
             queryClient.invalidateQueries({ queryKey: ['projectTasks'] });
+            queryClient.invalidateQueries({ queryKey: ['projectStats'] });
+            queryClient.invalidateQueries({ queryKey: ['kanbanBoard'] });
+            queryClient.invalidateQueries({ queryKey: ['task'] });
             showToast.success('Task status updated');
         },
         onError: (error: any) => {
@@ -95,37 +123,7 @@ export default function MyTasks() {
     });
 
     // Filtered tasks
-    const filteredTasks = tasks?.filter((task: any) => {
-        const matchesSearch =
-            task.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            task.projectId?.name?.toLowerCase().includes(searchQuery.toLowerCase());
-        const matchesStatus = statusFilter === 'ALL' || task.status === statusFilter;
-        const matchesPriority = priorityFilter === 'ALL' || task.priority === priorityFilter;
-        return matchesSearch && matchesStatus && matchesPriority;
-    });
-
-    // Sort tasks
-    const sortedTasks = [...(filteredTasks || [])].sort((a, b) => {
-        let comparison = 0;
-
-        if (sortBy === 'dueDate') {
-            const dateA = a.dueDate ? new Date(a.dueDate).getTime() : Infinity;
-            const dateB = b.dueDate ? new Date(b.dueDate).getTime() : Infinity;
-            comparison = dateA - dateB;
-        } else if (sortBy === 'priority') {
-            const priorityOrder: Record<string, number> = {
-                URGENT: 0,
-                HIGH: 1,
-                MEDIUM: 2,
-                LOW: 3,
-            };
-            comparison = (priorityOrder[a.priority] || 4) - (priorityOrder[b.priority] || 4);
-        } else if (sortBy === 'createdAt') {
-            comparison = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-        }
-
-        return sortOrder === 'asc' ? comparison : -comparison;
-    });
+    const sortedTasks = tasks;
 
     // Group tasks
     const groupedTasks: Record<string, any[]> = {};
@@ -158,13 +156,14 @@ export default function MyTasks() {
     };
 
     const handleBulkStatusUpdate = (status: string) => {
+        if (view !== 'tasks') return;
         selectedTasks.forEach((taskId) => {
             updateStatusMutation.mutate({ taskId, status });
         });
         setSelectedTasks([]);
     };
 
-    const statusOptions = ['ALL', 'TODO', 'IN_PROGRESS', 'REVIEW', 'DONE'];
+    const statusOptions = ['ALL', ...taskStatuses.map(([status]) => status)];
 
     const getPriorityColor = (priority: string) => {
         const colors: any = {
@@ -194,7 +193,7 @@ export default function MyTasks() {
                     <div>
                         <h1 className="text-2xl font-bold text-gray-900">My Tasks</h1>
                         <p className="text-gray-600 text-sm mt-1">
-                            Showing {sortedTasks?.length || 0} of {pagination?.totalCount || tasks?.length || 0} tasks
+                            Showing {sortedTasks?.length || 0} of {pagination?.totalCount || tasks?.length || 0} {subtaskQueue ? 'parent tasks' : 'tasks'}
                             {(searchQuery || statusFilter !== 'ALL' || priorityFilter !== 'ALL') && ' (filtered)'}
                         </p>
                     </div>
@@ -205,6 +204,17 @@ export default function MyTasks() {
                 </div>
 
                 {/* Enhanced Filters */}
+                <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" variant={view === 'tasks' ? 'primary' : 'secondary'} onClick={() => changeQueue('tasks')}>My tasks</Button>
+                    <Button size="sm" variant={reviewQueue ? 'primary' : 'secondary'} onClick={() => changeQueue('reviews')}>Needs my review</Button>
+                    <Button size="sm" variant={subtaskQueue ? 'primary' : 'secondary'} onClick={() => changeQueue('subtasks')}>My subtasks</Button>
+                    {!subtaskQueue && <select aria-label="Filter by due date" value={dueFilter}
+                        onChange={(event) => { changePage(1); setDueFilter(event.target.value); }}
+                        className="rounded-lg border border-gray-300 px-3 py-2 text-sm">
+                        {dueDateOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>}
+                </div>
+
                 <Card padding="md">
                     <div className="space-y-3">
                         {/* Search */}
@@ -214,12 +224,12 @@ export default function MyTasks() {
                                 type="text"
                                 placeholder="Search tasks or projects..."
                                 value={searchQuery}
-                                onChange={(e) => setSearchQuery(e.target.value)}
+                                onChange={(e) => { changePage(1); setSearchQuery(e.target.value); }}
                                 className="pl-10"
                             />
                             {searchQuery && (
                                 <button
-                                    onClick={() => setSearchQuery('')}
+                                    onClick={() => { changePage(1); setSearchQuery(''); }}
                                     className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
                                 >
                                     <X className="w-4 h-4" />
@@ -233,8 +243,9 @@ export default function MyTasks() {
                             <div>
                                 <label className="block text-xs font-medium text-gray-600 mb-1">Status</label>
                                 <select
-                                    value={statusFilter}
-                                    onChange={(e) => setStatusFilter(e.target.value)}
+                                    value={reviewQueue ? 'REVIEW' : statusFilter}
+                                    disabled={view !== 'tasks'}
+                                    onChange={(e) => { changePage(1); setStatusFilter(e.target.value); }}
                                     className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                                 >
                                     {statusOptions.map((status) => (
@@ -250,7 +261,7 @@ export default function MyTasks() {
                                 <label className="block text-xs font-medium text-gray-600 mb-1">Priority</label>
                                 <select
                                     value={priorityFilter}
-                                    onChange={(e) => setPriorityFilter(e.target.value)}
+                                    onChange={(e) => { changePage(1); setPriorityFilter(e.target.value); }}
                                     className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                                 >
                                     <option value="ALL">All Priorities</option>
@@ -267,7 +278,7 @@ export default function MyTasks() {
                                 <div className="flex gap-2">
                                     <select
                                         value={sortBy}
-                                        onChange={(e) => setSortBy(e.target.value as any)}
+                                        onChange={(e) => { changePage(1); setSortBy(e.target.value as typeof sortBy); }}
                                         className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                                     >
                                         <option value="dueDate">Due Date</option>
@@ -275,7 +286,7 @@ export default function MyTasks() {
                                         <option value="createdAt">Created Date</option>
                                     </select>
                                     <button
-                                        onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
+                                        onClick={() => { changePage(1); setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc'); }}
                                         className="px-3 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
                                         title={sortOrder === 'asc' ? 'Sort Ascending' : 'Sort Descending'}
                                     >
@@ -305,7 +316,7 @@ export default function MyTasks() {
                         </div>
 
                         {/* Bulk Actions - show when tasks selected */}
-                        {selectedTasks.length > 0 && (
+                        {view === 'tasks' && selectedTasks.length > 0 && (
                             <div className="flex items-center justify-between p-3 bg-blue-50 border border-blue-200 rounded-lg">
                                 <span className="text-sm font-medium text-blue-700">
                                     {selectedTasks.length} task{selectedTasks.length > 1 ? 's' : ''} selected
@@ -320,11 +331,9 @@ export default function MyTasks() {
                                         }}
                                         className="px-3 py-1.5 text-xs border border-blue-300 rounded-lg bg-white"
                                     >
-                                        <option value="">Change Status...</option>
-                                        <option value="TODO">To Do</option>
-                                        <option value="IN_PROGRESS">In Progress</option>
-                                        <option value="REVIEW">Review</option>
-                                        <option value="DONE">Done</option>
+                                        <option value="">Change status</option>
+                                        {taskStatuses.filter(([status]) => !isReviewStatus(status) && status !== 'CANCELED')
+                                            .map(([status, label]) => <option key={status} value={status}>{label}</option>)}
                                     </select>
                                     <Button variant="secondary" size="sm" onClick={() => setSelectedTasks([])}>
                                         Clear
@@ -342,7 +351,7 @@ export default function MyTasks() {
                         {searchQuery && (
                             <span className="px-2 py-1 bg-blue-100 text-blue-700 rounded-md flex items-center gap-1">
                                 Search: "{searchQuery}"
-                                <button onClick={() => setSearchQuery('')} className="hover:text-blue-900">
+                                <button onClick={() => { changePage(1); setSearchQuery(''); }} className="hover:text-blue-900">
                                     <X className="w-3 h-3" />
                                 </button>
                             </span>
@@ -350,7 +359,7 @@ export default function MyTasks() {
                         {statusFilter !== 'ALL' && (
                             <span className="px-2 py-1 bg-green-100 text-green-700 rounded-md flex items-center gap-1">
                                 Status: {statusFilter.replace('_', ' ')}
-                                <button onClick={() => setStatusFilter('ALL')} className="hover:text-green-900">
+                                <button onClick={() => { changePage(1); setStatusFilter('ALL'); }} className="hover:text-green-900">
                                     <X className="w-3 h-3" />
                                 </button>
                             </span>
@@ -358,7 +367,7 @@ export default function MyTasks() {
                         {priorityFilter !== 'ALL' && (
                             <span className="px-2 py-1 bg-orange-100 text-orange-700 rounded-md flex items-center gap-1">
                                 Priority: {priorityFilter}
-                                <button onClick={() => setPriorityFilter('ALL')} className="hover:text-orange-900">
+                                <button onClick={() => { changePage(1); setPriorityFilter('ALL'); }} className="hover:text-orange-900">
                                     <X className="w-3 h-3" />
                                 </button>
                             </span>
@@ -373,6 +382,8 @@ export default function MyTasks() {
                         )}
                         <button
                             onClick={() => {
+                                changePage(1);
+                                setDueFilter('ALL');
                                 setSearchQuery('');
                                 setStatusFilter('ALL');
                                 setPriorityFilter('ALL');
@@ -416,7 +427,7 @@ export default function MyTasks() {
                                             className="hover:shadow-md transition-shadow cursor-pointer"
                                         >
                                             <div className="flex items-start gap-3">
-                                                {/* Checkbox for Selection */}
+                                                {view === 'tasks' && !isReviewStatus(task.status) && (
                                                 <input
                                                     type="checkbox"
                                                     checked={selectedTasks.includes(task._id)}
@@ -426,6 +437,8 @@ export default function MyTasks() {
                                                     }}
                                                     className="mt-1 w-4 h-4 text-blue-600 rounded focus:ring-2 focus:ring-blue-500"
                                                 />
+                                                )}
+
 
                                                 {/* Task Content */}
                                                 <div className="flex-1" onClick={() => setSelectedTaskId(task._id)}>
@@ -447,6 +460,16 @@ export default function MyTasks() {
                                                         )}
                                                     </div>
 
+                                                    {subtaskQueue && (
+                                                        <ul className="mb-2 space-y-1 text-sm text-gray-700">
+                                                            {task.subtasks?.map((subtask: any) => (
+                                                                <li key={subtask._id}>
+                                                                    {subtask.title}
+                                                                    {subtask.dueDate && ` · Due ${new Date(subtask.dueDate).toLocaleDateString(undefined, { timeZone: 'UTC' })}`}
+                                                                </li>
+                                                            ))}
+                                                        </ul>
+                                                    )}
                                                     {task.description && (
                                                         <p className="text-sm text-gray-600 mb-3 line-clamp-2">{task.description}</p>
                                                     )}
@@ -471,10 +494,15 @@ export default function MyTasks() {
                                                     </div>
                                                 </div>
 
-                                                {/* Actions */}
+                                                {view !== 'tasks' ? (
+                                                    <Button size="sm" variant="secondary" onClick={() => setSelectedTaskId(task._id)}>
+                                                        {subtaskQueue ? 'Open subtasks' : 'Open review'}
+                                                    </Button>
+                                                ) : (
                                                 <div className="flex items-center gap-2 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
                                                     <select
                                                         value={task.status}
+                                                        disabled={reviewQueue || isReviewStatus(task.status)}
                                                         onChange={(e) => {
                                                             updateStatusMutation.mutate({
                                                                 taskId: task._id,
@@ -483,10 +511,11 @@ export default function MyTasks() {
                                                         }}
                                                         className="px-2 py-1 text-xs border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                                                     >
-                                                        <option value="TODO">To Do</option>
-                                                        <option value="IN_PROGRESS">In Progress</option>
-                                                        <option value="REVIEW">Review</option>
-                                                        <option value="DONE">Done</option>
+                                                        {taskStatuses.filter(([status]) => status === task.status || (!isReviewStatus(status) && status !== 'CANCELED'))
+                                                            .map(([status, label]) => <option key={status} value={status}
+                                                        disabled={status === 'IN_PROGRESS' && !task.assigneeId && task.status !== status}>
+                                                        {status === 'IN_PROGRESS' && !task.assigneeId && task.status !== status ? 'In Progress (owner required)' : label}
+                                                    </option>)}
                                                     </select>
 
                                                     {/* Delete Button */}
@@ -507,6 +536,7 @@ export default function MyTasks() {
                                                         <Trash2 className="w-4 h-4" />
                                                     </button>
                                                 </div>
+                                                )}
                                             </div>
                                         </Card>
                                     ))}
@@ -519,7 +549,7 @@ export default function MyTasks() {
                                 <div className="w-16 h-16 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-3">
                                     <Search className="w-8 h-8 text-gray-400" />
                                 </div>
-                                <p className="text-sm font-medium text-gray-900 mb-1">No tasks found</p>
+                                <p className="text-sm font-medium text-gray-900 mb-1">{subtaskQueue ? 'No open subtasks assigned to you' : 'No tasks found'}</p>
                                 <p className="text-xs text-gray-500">
                                     {searchQuery || statusFilter !== 'ALL' || priorityFilter !== 'ALL'
                                         ? 'Try adjusting your filters or search criteria'
@@ -529,6 +559,8 @@ export default function MyTasks() {
                         </Card>
                     )}
                 </div>
+
+                <TaskPagination page={pagination} onPage={changePage} />
 
                 {/* Create Task Modal */}
                 <CreateTaskModal isOpen={isCreateModalOpen} onClose={() => setIsCreateModalOpen(false)} />

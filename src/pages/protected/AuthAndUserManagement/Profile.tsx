@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { User as UserIcon, Mail, Shield, Calendar, CheckCircle, AlertCircle, Camera } from 'lucide-react';
 import { useAppDispatch, useAppSelector } from '../../../store/hooks';
 import api from '../../../lib/api';
-import { setSession } from '../../../store/authSlice';
+import { updateProfile, type User } from '../../../store/authSlice';
 import Input from '../../../components/ui/Input';
 import Button from '../../../components/ui/Button';
 
@@ -14,20 +14,16 @@ export default function Profile() {
     const [message, setMessage] = useState<{ type: 'success' | 'error', text: string } | null>(null);
 
     useEffect(() => {
-        fetchUserData();
-    }, []);
-
-    const fetchUserData = async () => {
-        try {
-            const response = await api.get('/auth/me');
-            dispatch(setSession({
-                user: response.data,
-                sessionId: response.data.sessionId || ''
-            }));
-        } catch (err) {
-            console.error('Failed to fetch user data:', err);
-        }
-    };
+        let canceled = false;
+        api.get<User>('/auth/me').then(({ data }) => {
+            if (canceled) return;
+            dispatch(updateProfile(data));
+            setName(data.name);
+        }).catch(() => {
+            if (!canceled) setMessage({ type: 'error', text: 'Could not load your profile.' });
+        });
+        return () => { canceled = true; };
+    }, [dispatch]);
 
     const handleUpdateProfile = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -35,8 +31,9 @@ export default function Profile() {
         setMessage(null);
 
         try {
-            await api.put(`/auth/users/${currentUser?.id}`, { name });
-            await fetchUserData();
+            const { data } = await api.patch<User>('/auth/me', { name });
+            dispatch(updateProfile(data));
+            setName(data.name);
             setMessage({ type: 'success', text: 'Profile updated successfully!' });
         } catch (err: any) {
             setMessage({ type: 'error', text: err.response?.data?.error || 'Failed to update profile' });
@@ -116,7 +113,7 @@ export default function Profile() {
                                     <span className="text-sm text-gray-700">Member Since</span>
                                 </div>
                                 <span className="text-xs text-gray-600 font-medium">
-                                    {new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}
+                                    {currentUser?.createdAt ? new Date(currentUser.createdAt).toLocaleDateString('en-US', { month: 'short', year: 'numeric' }) : '—'}
                                 </span>
                             </div>
 
@@ -162,6 +159,9 @@ export default function Profile() {
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                                 <Input
                                     label="Full name"
+                                    aria-label="Full name"
+                                    type="text"
+                                    maxLength={120}
                                     value={name}
                                     onChange={(e) => setName(e.target.value)}
                                     required

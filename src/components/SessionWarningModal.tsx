@@ -1,83 +1,77 @@
-import { type FC } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
-import { useAppSelector } from '../store/hooks';
-import api from '../lib/api';
+import { useAppDispatch, useAppSelector } from '../store/hooks';
+import { readSessionStatus } from '../hooks/useSessionMonitor';
+import { updateSessionInfo } from '../store/authSlice';
 import Button from './ui/Button';
 
-const SessionWarningModal: FC = () => {
-    const { isSessionWarning, sessionInfo } = useAppSelector((state) => state.auth);
+export default function SessionWarningModal() {
+    const sessionInfo = useAppSelector((state) => state.auth.sessionInfo);
+    const dispatch = useAppDispatch();
+    const [now, setNow] = useState(Date.now);
+    const [dismissedExpiry, setDismissedExpiry] = useState<number>();
+    const [extending, setExtending] = useState(false);
+    const [error, setError] = useState('');
 
-    if (!isSessionWarning || !sessionInfo) return null;
+    useEffect(() => {
+        if (!sessionInfo?.receivedAt) return;
+        const tick = () => setNow(Date.now());
+        tick();
+        const timer = window.setInterval(tick, 1000);
+        return () => window.clearInterval(timer);
+    }, [sessionInfo]);
 
-    const timeRemaining = Math.floor(sessionInfo.idleTimeRemaining / 1000);
+    if (!sessionInfo?.receivedAt || dismissedExpiry === sessionInfo.expiresAt) return null;
+    const serverNow = sessionInfo.serverTime + Math.max(0, now - sessionInfo.receivedAt);
+    if (serverNow < sessionInfo.warningAt) return null;
+
+    const timeRemaining = Math.max(0, Math.ceil((sessionInfo.expiresAt - serverNow) / 1000));
     const minutes = Math.floor(timeRemaining / 60);
     const seconds = timeRemaining % 60;
+    const dismiss = () => { setDismissedExpiry(sessionInfo.expiresAt); setError(''); };
 
-    const handleStayLoggedIn = async () => {
+    const extend = async () => {
+        setError('');
+        setExtending(true);
         try {
-            // API call extends session on backend
-            await api.get('/auth/session-status');
-        } catch (error) {
-            console.error('Failed to extend session:', error);
+            dispatch(updateSessionInfo(await readSessionStatus(true)));
+        } catch {
+            setError('Could not extend your session. Try again.');
+        } finally {
+            setExtending(false);
         }
     };
 
-    const handleDismiss = () => {
-        // Let session expire naturally - no state change needed
-    };
-
     return (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[9999] p-4">
-            <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6 animate-in fade-in zoom-in duration-200">
-                <div className="flex items-start justify-between mb-4">
-                    <div className="flex items-center space-x-3">
-                        <div className="flex-shrink-0 w-10 h-10 bg-orange-100 rounded-full flex items-center justify-center">
-                            <AlertCircle className="w-6 h-6 text-orange-600" />
-                        </div>
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black bg-opacity-50 p-4">
+            <div role="alertdialog" aria-modal="true" aria-labelledby="session-expiry-title"
+                className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl">
+                <div className="mb-4 flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                        <AlertCircle className="h-6 w-6 shrink-0 text-orange-600" />
                         <div>
-                            <h3 className="text-lg font-semibold text-gray-900">
-                                Session Expiring Soon
-                            </h3>
-                            <p className="text-sm text-gray-600 mt-0.5">
-                                Your session will expire in{' '}
-                                <span className="font-semibold text-orange-600">
+                            <h3 id="session-expiry-title" className="text-lg font-semibold text-gray-900">Session Expiring Soon</h3>
+                            <p className="text-sm text-gray-600">Your session will expire in{' '}
+                                <span className="font-semibold text-orange-600 tabular-nums">
                                     {minutes}:{seconds.toString().padStart(2, '0')}
                                 </span>
                             </p>
                         </div>
                     </div>
-                    <button
-                        onClick={handleDismiss}
-                        className="text-gray-400 hover:text-gray-600"
-                        aria-label="Close warning"
-                    >
-                        <X className="w-5 h-5" />
+                    <button type="button" onClick={dismiss} aria-label="Close warning" className="text-gray-500 hover:text-gray-800">
+                        <X className="h-5 w-5" />
                     </button>
                 </div>
-
-                <p className="text-sm text-gray-600 mb-6">
-                    You'll be logged out automatically due to inactivity. Click below to stay logged in.
+                <p className="mb-4 text-sm text-gray-600">
+                    {sessionInfo.canExtend ? 'Choose Stay Logged In to extend your session.' : 'You’ll need to sign in again when this session ends.'}
                 </p>
-
-                <div className="flex gap-3">
-                    <Button
-                        variant="secondary"
-                        onClick={handleDismiss}
-                        className="flex-1"
-                    >
-                        Dismiss
-                    </Button>
-                    <Button
-                        variant="primary"
-                        onClick={handleStayLoggedIn}
-                        className="flex-1"
-                    >
-                        Stay Logged In
-                    </Button>
+                {error && <p role="alert" className="mb-4 text-sm text-red-700">{error}</p>}
+                <div className="flex justify-end gap-2">
+                    <Button type="button" variant="secondary" onClick={dismiss}>Dismiss</Button>
+                    {sessionInfo.canExtend && <Button type="button" isLoading={extending} disabled={!timeRemaining}
+                        onClick={extend}>Stay Logged In</Button>}
                 </div>
             </div>
         </div>
     );
-};
-
-export default SessionWarningModal;
+}

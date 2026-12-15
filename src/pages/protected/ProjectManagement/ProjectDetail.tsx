@@ -1,5 +1,16 @@
-import { useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import ProjectWorkflowReport from '../../../components/ui/ProjectWorkflowReport';
+import ProjectTaskAutomation from '../../../components/ui/ProjectTaskAutomation';
+import ProjectTaskCsv from '../../../components/ui/ProjectTaskCsv';
+import { TaskFieldFilter, TaskFieldSettings, useTaskFields, type CustomFilter } from '../../../components/ui/TaskFields';
+import { ProjectBulkActions, SavedTaskViews, type SavedViewFilters } from '../../../components/ui/ProjectTaskControls';
+import { dueDateOptions, dueDateParams, isReviewStatus, taskStatuses } from '../../../lib/taskViews';
+import { useTaskLists } from '../../../hooks/useTaskLists';
+import TaskPagination from '../../../components/ui/TaskPagination';
+import ProjectAttention, { attentionViews, type AttentionView } from '../../../components/ui/ProjectAttention';
+import ProjectPlan from '../../../components/ui/ProjectPlan';
+import ProjectTaskSettings from '../../../components/ui/ProjectTaskSettings';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../../../lib/api';
 import { showToast } from '../../../lib/toast';
@@ -39,15 +50,107 @@ import {
 import { useAppSelector } from '../../../store/hooks';
 import DeadlineBadge from '../TaskManager/DeadlineBadge';
 
+function getReviewWait(submittedAt: string | undefined, now: number) {
+    if (!submittedAt) return 'Submission time unavailable';
+    const minutes = Math.max(0, Math.floor((now - new Date(submittedAt).getTime()) / 60000));
+    if (minutes < 1) return 'Submitted just now';
+    const format = new Intl.RelativeTimeFormat(undefined, { numeric: 'always' });
+    if (minutes < 60) return `Submitted ${format.format(-minutes, 'minute')}`;
+    const hours = Math.floor(minutes / 60);
+    return `Submitted ${hours < 24 ? format.format(-hours, 'hour') : format.format(-Math.floor(hours / 24), 'day')}`;
+}
+
 export default function ProjectDetail() {
     const { id } = useParams();
     const navigate = useNavigate();
+    const [searchParams, setSearchParams] = useSearchParams();
+    const requestedReport = searchParams.get('tab') === 'reports';
+    const selectTab = (reports: boolean) => setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        if (reports) next.set('tab', 'reports');
+        else next.delete('tab');
+        return next;
+    });
     const queryClient = useQueryClient();
     const user = useAppSelector((state) => state.auth.user);
 
     const [searchQuery, setSearchQuery] = useState('');
     const [statusFilter, setStatusFilter] = useState('ALL');
     const [priorityFilter, setPriorityFilter] = useState('ALL');
+    const [ownerFilter, setOwnerFilter] = useState('ALL');
+    const [listFilter, setListFilter] = useState('ALL');
+    const [dueFilter, setDueFilter] = useState('ALL');
+    const [fieldSelection, setFieldSelection] = useState<{ projectId?: string; filter: CustomFilter }>();
+    const customFilter = fieldSelection?.projectId === id ? fieldSelection?.filter ?? {} : {};
+    const setCustomFilter = (filter: CustomFilter) => setFieldSelection({ projectId: id, filter });
+    const { data: customFields = [] } = useTaskFields(id, user?.id);
+    const [taskSort, setTaskSort] = useState('position');
+    const [groupByList, setGroupByList] = useState(true);
+    const [page, setPage] = useState(1);
+    const [selection, setSelection] = useState<{ projectId?: string; ids: string[] }>({ ids: [] });
+    const selected = selection.projectId === id ? selection.ids : [];
+    const setSelected = (ids: string[]) => setSelection({ projectId: id, ids });
+    const toggleSelected = (taskId: string) => {
+        if (selected.includes(taskId)) setSelected(selected.filter((item) => item !== taskId));
+        else if (selected.length < 100) setSelected([...selected, taskId]);
+    };
+    const applyView = (view: SavedViewFilters) => {
+        setSearchQuery(view.search);
+        setStatusFilter(view.status);
+        setPriorityFilter(view.priority);
+        setOwnerFilter(view.owner);
+        setListFilter(view.taskList);
+        setDueFilter(view.due);
+        setAttention(attentionViews.find(([value]) => value === view.attention)?.[0]);
+        setTaskSort(view.sort);
+        setGroupByList(view.grouped);
+        setCustomFilter({ customField: view.customField, customValue: view.customValue });
+        setPage(1);
+    };
+    const [attention, setAttention] = useState<AttentionView>();
+    const [now, setNow] = useState(Date.now);
+    const taskFiltersRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const timer = window.setInterval(() => setNow(Date.now()), 60000);
+        return () => window.clearInterval(timer);
+    }, []);
+    const today = new Date(now);
+    const attentionDate = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())).toISOString().slice(0, 10);
+    const { data: taskLists = [] } = useTaskLists(id);
+    const filters = {
+        attention,
+        attentionDate: attention ? attentionDate : undefined,
+        search: searchQuery || undefined,
+        status: statusFilter === 'ALL' ? undefined : statusFilter,
+        priority: priorityFilter === 'ALL' ? undefined : priorityFilter,
+        assigneeId: ownerFilter === 'ALL' ? undefined : ownerFilter,
+        taskListId: listFilter === 'ALL' ? undefined : listFilter,
+        sortBy: taskSort,
+        sortOrder: taskSort === 'priority' ? 'desc' : 'asc',
+        ...dueDateParams(dueFilter),
+        ...customFilter,
+    };
+    const hasFilters = Boolean(customFilter.customField || attention || searchQuery || [statusFilter, priorityFilter, ownerFilter, listFilter, dueFilter].some((value) => value !== 'ALL'));
+
+    const resetFilters = () => {
+        setAttention(undefined);
+        setSearchQuery('');
+        setStatusFilter('ALL');
+        setPriorityFilter('ALL');
+        setOwnerFilter('ALL');
+        setListFilter('ALL');
+        setDueFilter('ALL');
+        setCustomFilter({});
+        setPage(1);
+    };
+    const showAttention = (view: AttentionView) => {
+        resetFilters();
+        setAttention(view);
+        setTaskSort(view === 'overdue' || view === 'dueThisWeek' ? 'dueDate' : 'position');
+        taskFiltersRef.current?.scrollIntoView({ block: 'start' });
+    };
+    const attentionTitle = attentionViews.find(([view]) => view === attention)?.[1];
+
     const [isCreateTaskModalOpen, setIsCreateTaskModalOpen] = useState(false);
     const [isEditProjectModalOpen, setIsEditProjectModalOpen] = useState(false);
     const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -78,24 +181,29 @@ export default function ProjectDetail() {
         enabled: !!id,
     });
 
+    const canViewReports = Boolean(project?.canManageTaskLists && !project.isDeleted && id && user?.id);
+    const showReport = canViewReports && requestedReport;
+
     // ✅ Fetch project tasks
-    const { data: tasksData, isLoading: tasksLoading } = useQuery({
-        queryKey: ['projectTasks', id],
+    const { data: tasksData, isLoading: tasksLoading, isError: tasksError } = useQuery({
+        queryKey: ['projectTasks', id, filters, page],
+        refetchInterval: attention ? 60000 : false,
         queryFn: async () => {
-            const response = await api.get(`/tasks/project/${id}`);
+            const response = await api.get(`/tasks/project/${id}`, { params: { ...filters, page } });
             return response.data;
         },
-        enabled: !!id,
+        enabled: !!id && !showReport,
     });
 
     // ✅ Fetch project statistics
-    const { data: projectStats } = useQuery({
-        queryKey: ['projectStats', id],
+    const { data: projectStats, isError: statsError } = useQuery({
+        queryKey: ['projectStats', id, attentionDate],
+        refetchInterval: 60000,
         queryFn: async () => {
-            const response = await api.get(`/projects/${id}/stats`);
+            const response = await api.get(`/projects/${id}/stats`, { params: { attentionDate } });
             return response.data;
         },
-        enabled: !!id,
+        enabled: !!id && !showReport,
     });
 
     // ✅ Extract tasks array
@@ -173,6 +281,7 @@ export default function ProjectDetail() {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['projectTasks', id] });
             queryClient.invalidateQueries({ queryKey: ['project', id] });
+            queryClient.invalidateQueries({ queryKey: ['projectStats', id] });
             showToast.success('Task duplicated successfully');
         },
         onError: (error: any) => {
@@ -188,6 +297,9 @@ export default function ProjectDetail() {
             queryClient.invalidateQueries({ queryKey: ['projectTasks', id] });
             queryClient.invalidateQueries({ queryKey: ['project', id] });
             queryClient.invalidateQueries({ queryKey: ['projectStats', id] });
+            queryClient.invalidateQueries({ queryKey: ['kanbanBoard'] });
+            queryClient.invalidateQueries({ queryKey: ['myTasks'] });
+            queryClient.invalidateQueries({ queryKey: ['task'] });
             showToast.success('Task status updated');
         },
         onError: (error: any) => {
@@ -196,27 +308,28 @@ export default function ProjectDetail() {
     });
 
     // ✅ Filtered tasks
-    const filteredTasks = tasks?.filter((task: any) => {
-        const matchesSearch = task.title?.toLowerCase().includes(searchQuery.toLowerCase());
-        const matchesStatus = statusFilter === 'ALL' || task.status === statusFilter;
-        const matchesPriority = priorityFilter === 'ALL' || task.priority === priorityFilter;
-        return matchesSearch && matchesStatus && matchesPriority;
-    });
-
-    // ✅ Calculate stats
-    const getStatusStats = () => {
-        if (!tasks) return { total: 0, todo: 0, inProgress: 0, review: 0, done: 0, blocked: 0 };
-        return {
-            total: tasks.length,
-            todo: tasks.filter((t: any) => t.status === 'TODO').length,
-            inProgress: tasks.filter((t: any) => t.status === 'IN_PROGRESS').length,
-            review: tasks.filter((t: any) => t.status === 'REVIEW').length,
-            done: tasks.filter((t: any) => t.status === 'DONE').length,
-            blocked: tasks.filter((t: any) => t.status === 'BLOCKED').length,
-        };
+    const groupedTasks = new Map<string, { id: string; name: string; position: number; tasks: any[] }>();
+    if (groupByList) {
+        for (const task of tasks) {
+            const list = task.taskListId;
+            const id = list?._id || '';
+            if (!groupedTasks.has(id)) groupedTasks.set(id, {
+                id, name: list?.name || 'No task list', position: list?.position ?? Infinity, tasks: [],
+            });
+            groupedTasks.get(id)!.tasks.push(task);
+        }
+    }
+    const taskGroups = groupByList
+        ? [...groupedTasks.values()].sort((left, right) => left.position - right.position)
+        : [{ id: '', name: '', tasks }];
+    const stats = {
+        total: projectStats?.totalTasks ?? 0,
+        todo: projectStats?.statusCounts?.TODO ?? 0,
+        inProgress: projectStats?.statusCounts?.IN_PROGRESS ?? 0,
+        review: projectStats?.statusCounts?.REVIEW ?? 0,
+        done: projectStats?.statusCounts?.DONE ?? 0,
+        blocked: projectStats?.statusCounts?.BLOCKED ?? 0,
     };
-
-    const stats = getStatusStats();
 
     // Helper functions
     const getPriorityColor = (priority: string) => {
@@ -259,6 +372,7 @@ export default function ProjectDetail() {
     };
 
     const canManage = project?.canManage ?? false;
+    const canCreateTask = project?.canCreateTask ?? false;
 
     // ✅ MODIFIED: Project actions menu (with ConfirmDialog)
     const projectMenuItems = [
@@ -466,7 +580,7 @@ export default function ProjectDetail() {
                         </div>
 
                         <div className="flex items-center space-x-2">
-                            {canManage && !project.isDeleted && (
+                            {canCreateTask && !project.isDeleted && (
                                 <Button variant="primary" size="md" onClick={() => setIsCreateTaskModalOpen(true)}>
                                     <Plus className="w-4 h-4 mr-2" />
                                     New Task
@@ -487,6 +601,16 @@ export default function ProjectDetail() {
                     </div>
                 </div>
 
+                {canViewReports && <nav aria-label="Project sections" className="flex gap-2 border-b border-gray-200 pb-1">
+                    <Button type="button" size="sm" variant={showReport ? 'ghost' : 'secondary'}
+                        aria-current={showReport ? undefined : 'page'} onClick={() => selectTab(false)}>Overview</Button>
+                    <Button type="button" size="sm" variant={showReport ? 'secondary' : 'ghost'}
+                        aria-current={showReport ? 'page' : undefined} onClick={() => selectTab(true)}>Reports</Button>
+                </nav>}
+
+                {showReport ? (
+                    <ProjectWorkflowReport key={id} projectId={id!} userId={user!.id} onOpenTask={setSelectedTaskId} />
+                ) : <>
                 {/* Statistics Cards */}
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                     <Card padding="md" className="border border-blue-100 bg-blue-50">
@@ -537,6 +661,11 @@ export default function ProjectDetail() {
                         </div>
                     </Card>
                 </div>
+
+                {(!projectStats || projectStats.attentionCounts) && (
+                    <ProjectAttention counts={projectStats?.attentionCounts} selected={attention}
+                        onSelect={showAttention} unavailable={statsError} />
+                )}
 
                 {/* Progress Bar */}
                 {typeof project.progress === 'number' && (
@@ -612,7 +741,29 @@ export default function ProjectDetail() {
                     </Card>
                 )}
 
+                {project.canManageTaskLists && !project.isDeleted && (
+                    <ProjectTaskSettings key={id} projectId={id!} lists={taskLists}
+                        defaultReviewerId={project.defaultReviewerId} members={project.members || []} />
+                )}
+
+                {projectStats?.attentionCounts && (
+                    <ProjectPlan key={id} projectId={id!} canManage={Boolean(project.canManageTaskLists && !project.isDeleted)}
+                        today={attentionDate} onOpenTask={setSelectedTaskId} onOpenList={(listId) => {
+                            resetFilters();
+                            setListFilter(listId);
+                            taskFiltersRef.current?.scrollIntoView({ block: 'start' });
+                        }} />
+                )}
+
+                {id && project.canManageTaskLists && !project.isDeleted && !project.isArchived && project.status !== 'ARCHIVED' && (
+                    <div className="space-y-3">
+                        <TaskFieldSettings key={id} projectId={id} fields={customFields} />
+                        <ProjectTaskAutomation key={id} projectId={id} />
+                    </div>
+                )}
+
                 {/* Filters & Search */}
+                <div ref={taskFiltersRef} className="scroll-mt-4">
                 <Card padding="md">
                     <div className="space-y-4">
                         {/* Search */}
@@ -622,12 +773,12 @@ export default function ProjectDetail() {
                                 type="text"
                                 placeholder="Search tasks..."
                                 value={searchQuery}
-                                onChange={(e) => setSearchQuery(e.target.value)}
+                                onChange={(e) => { setPage(1); setSearchQuery(e.target.value); }}
                                 className="pl-10 pr-10"
                             />
                             {searchQuery && (
                                 <button
-                                    onClick={() => setSearchQuery('')}
+                                    onClick={() => { setPage(1); setSearchQuery(''); }}
                                     className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
                                 >
                                     <X className="w-4 h-4" />
@@ -636,24 +787,20 @@ export default function ProjectDetail() {
                         </div>
 
                         {/* Filters */}
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
                             <Filter className="w-4 h-4 text-gray-500" />
                             <select
                                 value={statusFilter}
-                                onChange={(e) => setStatusFilter(e.target.value)}
+                                onChange={(e) => { setPage(1); setStatusFilter(e.target.value); }}
                                 className="px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                             >
-                                <option value="ALL">All Status</option>
-                                <option value="TODO">To Do</option>
-                                <option value="IN_PROGRESS">In Progress</option>
-                                <option value="REVIEW">Review</option>
-                                <option value="DONE">Done</option>
-                                <option value="BLOCKED">Blocked</option>
+                                <option value="ALL">All statuses</option>
+                                {taskStatuses.map(([status, label]) => <option key={status} value={status}>{label}</option>)}
                             </select>
 
                             <select
                                 value={priorityFilter}
-                                onChange={(e) => setPriorityFilter(e.target.value)}
+                                onChange={(e) => { setPage(1); setPriorityFilter(e.target.value); }}
                                 className="px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                             >
                                 <option value="ALL">All Priority</option>
@@ -663,51 +810,62 @@ export default function ProjectDetail() {
                                 <option value="LOW">Low</option>
                             </select>
 
-                            <span className="text-sm text-gray-500 ml-auto">{filteredTasks?.length || 0} tasks</span>
+                            <select aria-label="Filter by owner" value={ownerFilter}
+                                onChange={(event) => { setOwnerFilter(event.target.value); setPage(1); }}
+                                className="rounded-lg border border-gray-300 px-3 py-2 text-sm">
+                                <option value="ALL">All owners</option><option value="me">Assigned to me</option>
+                                <option value="none">Unassigned</option>
+                                {project.members?.filter((member: any) => member.userId).map((member: any) =>
+                                    <option key={member.userId._id} value={member.userId._id}>{member.userId.name}</option>)}
+                            </select>
+                            <select aria-label="Filter by task list" value={listFilter}
+                                onChange={(event) => { setListFilter(event.target.value); setPage(1); }}
+                                className="rounded-lg border border-gray-300 px-3 py-2 text-sm">
+                                <option value="ALL">All task lists</option><option value="none">No task list</option>
+                                {taskLists.map((list) => <option key={list._id} value={list._id}>{list.name}</option>)}
+                            </select>
+                            <select aria-label="Filter by due date" value={dueFilter}
+                                onChange={(event) => { setDueFilter(event.target.value); setPage(1); }}
+                                className="rounded-lg border border-gray-300 px-3 py-2 text-sm">
+                                {dueDateOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                            </select>
+                            <select aria-label="Sort tasks" value={taskSort}
+                                onChange={(event) => { setTaskSort(event.target.value); setPage(1); }}
+                                className="rounded-lg border border-gray-300 px-3 py-2 text-sm">
+                                <option value="position">Board order</option><option value="dueDate">Due date</option>
+                                <option value="priority">Highest priority</option>
+                            </select>
+                            <Button size="sm" variant="secondary" onClick={() => setGroupByList(!groupByList)}>
+                                {groupByList ? 'Flat list' : 'Group by task list'}
+                            </Button>
+                            {attentionTitle && <span className="rounded bg-blue-50 px-2 py-1 text-xs text-blue-800">{attentionTitle}</span>}
+                            {hasFilters && <button type="button" className="text-sm text-blue-700" onClick={resetFilters}>Clear filters</button>}
+                            <span className="ml-auto text-sm text-gray-500">{tasksData?.pagination?.totalCount ?? 0} tasks</span>
                         </div>
-
-                        {/* Active Filters */}
-                        {(searchQuery || statusFilter !== 'ALL' || priorityFilter !== 'ALL') && (
-                            <div className="flex items-center gap-2 pt-2 border-t border-gray-200">
-                                <span className="text-xs text-gray-600">Active filters:</span>
-                                {searchQuery && (
-                                    <span className="px-2 py-1 bg-blue-100 text-blue-700 rounded-md text-xs flex items-center gap-1">
-                                        Search: "{searchQuery}"
-                                        <button onClick={() => setSearchQuery('')}>
-                                            <X className="w-3 h-3" />
-                                        </button>
-                                    </span>
-                                )}
-                                {statusFilter !== 'ALL' && (
-                                    <span className="px-2 py-1 bg-green-100 text-green-700 rounded-md text-xs flex items-center gap-1">
-                                        Status: {statusFilter.replace('_', ' ')}
-                                        <button onClick={() => setStatusFilter('ALL')}>
-                                            <X className="w-3 h-3" />
-                                        </button>
-                                    </span>
-                                )}
-                                {priorityFilter !== 'ALL' && (
-                                    <span className="px-2 py-1 bg-orange-100 text-orange-700 rounded-md text-xs flex items-center gap-1">
-                                        Priority: {priorityFilter}
-                                        <button onClick={() => setPriorityFilter('ALL')}>
-                                            <X className="w-3 h-3" />
-                                        </button>
-                                    </span>
-                                )}
-                                <button
-                                    onClick={() => {
-                                        setSearchQuery('');
-                                        setStatusFilter('ALL');
-                                        setPriorityFilter('ALL');
-                                    }}
-                                    className="ml-2 text-xs text-blue-600 hover:text-blue-700 font-medium"
-                                >
-                                    Clear all
-                                </button>
-                            </div>
+                        {id && !project.isDeleted && projectStats?.attentionCounts && (
+                            <ProjectTaskCsv key={id} projectId={id} projectKey={project.projectKey} filters={filters}
+                                canImport={Boolean(project.canManageTaskLists && !project.isArchived && project.status !== 'ARCHIVED')} />
+                        )}
+                        <TaskFieldFilter key={`${id}:${customFilter.customField || ''}:${customFilter.customValue || ''}`}
+                            fields={customFields} active={customFilter} onApply={(field) => { setCustomFilter(field); setPage(1); }} />
+                        {id && user?.id && projectStats?.attentionCounts && (
+                            <SavedTaskViews key={`${id}:${user.id}`} projectId={id} userId={user.id}
+                                onApply={applyView} filters={{ search: searchQuery, status: statusFilter, priority: priorityFilter,
+                                    owner: ownerFilter, taskList: listFilter, due: dueFilter, attention: attention || '',
+                                    sort: taskSort, grouped: groupByList, ...customFilter }} />
                         )}
                     </div>
                 </Card>
+
+                </div>
+
+                {id && project.canManageTaskLists && !project.isDeleted && (
+                    <ProjectBulkActions key={id} projectId={id} selected={selected} members={project.members || []}
+                        onClear={() => setSelected([])}
+                        onResults={(handled) => setSelection((current) => current.projectId === id
+                            ? { projectId: id, ids: current.ids.filter((taskId) => !handled.includes(taskId)) }
+                            : current)} />
+                )}
 
                 {/* Tasks List */}
                 {tasksLoading ? (
@@ -717,9 +875,14 @@ export default function ProjectDetail() {
                             <p className="text-sm text-gray-500">Loading tasks...</p>
                         </div>
                     </Card>
-                ) : filteredTasks && filteredTasks.length > 0 ? (
+                ) : tasksError ? (
+                    <Card padding="md"><p role="status" className="text-sm text-gray-600">Unable to load project tasks.</p></Card>
+                ) : tasks.length > 0 ? (
                     <div className="space-y-3">
-                        {filteredTasks.map((task: any) => (
+                        {taskGroups.map((group) => (
+                          <section key={group.id} className="space-y-3">
+                            {group.name && <h3 className="font-semibold text-gray-800">{group.name}</h3>}
+                            {group.tasks.map((task: any) => (
                             <Card
                                 key={task._id}
                                 padding="md"
@@ -729,6 +892,14 @@ export default function ProjectDetail() {
                                 <div className="flex items-start justify-between">
                                     <div className="flex-1 min-w-0">
                                         <div className="flex items-start gap-3">
+                                            {project.canManageTaskLists && !project.isDeleted && (
+                                                <input type="checkbox" aria-label={`Select ${task.title}`}
+                                                    checked={selected.includes(task._id)}
+                                                    disabled={selected.length >= 100 && !selected.includes(task._id)}
+                                                    onClick={(event) => event.stopPropagation()}
+                                                    onChange={() => toggleSelected(task._id)}
+                                                    className="mt-1 h-4 w-4 rounded border-gray-300 text-blue-600" />
+                                            )}
                                             {/* Quick Status Selector */}
                                             <select
                                                 value={task.status}
@@ -740,14 +911,14 @@ export default function ProjectDetail() {
                                                     });
                                                 }}
                                                 onClick={(e) => e.stopPropagation()}
-                                                disabled={updateStatusMutation.isPending}
+                                                disabled={updateStatusMutation.isPending || !task.canChangeStatus || isReviewStatus(task.status)}
                                                 className="px-2 py-1 text-xs border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                                             >
-                                                <option value="TODO">To Do</option>
-                                                <option value="IN_PROGRESS">In Progress</option>
-                                                <option value="REVIEW">Review</option>
-                                                <option value="DONE">Done</option>
-                                                <option value="BLOCKED">Blocked</option>
+                                                {taskStatuses.filter(([status]) => status === task.status || (!isReviewStatus(status) && status !== 'CANCELED'))
+                                                    .map(([status, label]) => <option key={status} value={status}
+                                                        disabled={status === 'IN_PROGRESS' && !task.assigneeId && task.status !== status}>
+                                                        {status === 'IN_PROGRESS' && !task.assigneeId && task.status !== status ? 'In Progress (owner required)' : label}
+                                                    </option>)}
                                             </select>
 
                                             <div className="flex-1 min-w-0">
@@ -756,6 +927,29 @@ export default function ProjectDetail() {
                                                     <p className="text-xs text-gray-600 line-clamp-1 mb-2">{task.description}</p>
                                                 )}
 
+                                                {attention === 'blocked' && Boolean(task.attentionBlockers?.length) && (
+                                                    <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+                                                        <span className="text-gray-600">Waiting for</span>
+                                                        {task.attentionBlockers.map((blocker: { id: string; title: string }) => (
+                                                            <Link key={blocker.id} to={`/tasks/${blocker.id}`}
+                                                                className="font-medium text-blue-700 hover:underline"
+                                                                onClick={(event) => {
+                                                                    event.stopPropagation();
+                                                                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                                                                    event.preventDefault();
+                                                                    setSelectedTaskId(blocker.id);
+                                                                }}>{blocker.title}</Link>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                                {attention === 'review' && (
+                                                    <p className="mb-2 text-xs text-gray-600">
+                                                        Reviewer: {task.reviewerId?.name || 'Unassigned'} ·{' '}
+                                                        <span title={task.reviewSubmittedAt ? new Date(task.reviewSubmittedAt).toLocaleString() : undefined}>
+                                                            {getReviewWait(task.reviewSubmittedAt, now)}
+                                                        </span>
+                                                    </p>
+                                                )}
                                                 <div className="flex items-center gap-3 flex-wrap">
                                                     <Badge variant={getPriorityColor(task.priority)} size="sm">
                                                         {task.priority}
@@ -803,6 +997,8 @@ export default function ProjectDetail() {
                                     </div>
                                 </div>
                             </Card>
+                            ))}
+                          </section>
                         ))}
                     </div>
                 ) : (
@@ -811,11 +1007,11 @@ export default function ProjectDetail() {
                             <AlertCircle className="w-16 h-16 text-gray-300 mx-auto mb-4" />
                             <h3 className="text-lg font-semibold text-gray-900 mb-2">No tasks found</h3>
                             <p className="text-sm text-gray-500 mb-6">
-                                {searchQuery || statusFilter !== 'ALL' || priorityFilter !== 'ALL'
+                                {hasFilters
                                     ? 'Try adjusting your filters'
                                     : 'Get started by creating your first task'}
                             </p>
-                            {canManage && !project.isDeleted && (
+                            {canCreateTask && !project.isDeleted && (
                                 <Button variant="primary" size="md" onClick={() => setIsCreateTaskModalOpen(true)}>
                                     <Plus className="w-4 h-4 mr-2" />
                                     Create Task
@@ -824,6 +1020,9 @@ export default function ProjectDetail() {
                         </div>
                     </Card>
                 )}
+
+                <TaskPagination page={tasksData?.pagination} onPage={setPage} />
+                </>}
 
                 {/* Modals */}
                 <CreateTaskModal isOpen={isCreateTaskModalOpen} onClose={() => setIsCreateTaskModalOpen(false)} defaultProjectId={id!} />

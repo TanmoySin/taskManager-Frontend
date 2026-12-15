@@ -33,8 +33,8 @@ export default function ResetPassword() {
             return;
         }
 
-        if (password.length < 6) {
-            setError('Password must be at least 6 characters');
+        if (password.length < 12) {
+            setError('Password must be at least 12 characters');
             setIsLoading(false);
             return;
         }
@@ -136,7 +136,7 @@ export default function ResetPassword() {
                         onChange={(e) => setPassword(e.target.value)}
                         required
                         autoComplete="new-password"
-                        helperText="Must be at least 6 characters"
+                        helperText="Must be at least 12 characters"
                     />
 
                     <Input

@@ -4,8 +4,10 @@ import Sidebar from "./Sidebar";
 import Navbar from "./Navbar";
 import SessionWarningModal from "../SessionWarningModal";
 import FloatingActionButton from "../ui/FloatingActionButton";
+import { useSessionMonitor } from "../../hooks/useSessionMonitor";
 
 const Layout: FC = () => {
+    useSessionMonitor();
     const [sidebarVisible, setSidebarVisible] = useState(true);
 
     const toggleSidebar = () => {
